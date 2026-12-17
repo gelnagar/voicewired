@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from . import audio, backends, config, hardware, prompts
+from . import audio, backends, config, hardware, hotkey, prompts
 from .gate import VoiceGate
 
 
@@ -24,8 +24,8 @@ def emit(code, args):
     if args.out:
         with open(args.out, "a") as f:
             f.write(code + "\n\n")
-    if not args.no_copy:
-        copy_to_clipboard(code)
+    if not args.no_copy and copy_to_clipboard(code) and getattr(args, "paste", False):
+        hotkey.paste_at_cursor()
 
 
 def utterances(frames, gate, max_frames, pre_roll=10):
@@ -75,6 +75,12 @@ def cmd_doctor(args, cfg):
         print("microphone  library found")
     except (ImportError, OSError):
         print("microphone  library MISSING (pip install sounddevice)")
+    try:
+        import pynput  # noqa: F401
+        print("hotkey      library found")
+    except Exception:
+        print("hotkey      library MISSING or no desktop session (pip install pynput)")
+    print(f"hotkey      {cfg['hotkey']}")
     print(f"language    {cfg['language']}")
     print(f"backend     {cfg['backend']}")
     print(f"config      {config.config_path()}")
@@ -110,25 +116,41 @@ def cmd_file(args, cfg):
 def cmd_listen(args, cfg):
     name, text = prompts.instructions(cfg, args.language)
     backend = _backend(args, cfg)
+
+    def write(samples):
+        code = prompts.clean_code(backend.speech_to_code(audio.wav_bytes(samples), name, text))
+        if code:
+            emit(code, args)
+
     try:
         if hasattr(backend, "start"):
             backend.start()
-        frames = mic_frames()
-        print("measuring room noise, stay quiet for a second...")
-        floor = int(np.median([audio.level_db(next(frames)) for _ in range(33)]))
-        gate = VoiceGate(on_db=floor + 10, off_db=floor + 5,
-                         stop_frames=round(cfg["pause_seconds"] / 0.03))
-        print(f"listening. Talk through the {name} you want, then pause. Ctrl-C to quit.\n")
-        max_frames = round(cfg["max_seconds"] / 0.03)
-        for samples in utterances(frames, gate, max_frames):
-            print(f"[{len(samples) / audio.RATE:.1f} s heard, writing...]", file=sys.stderr)
-            code = prompts.clean_code(backend.speech_to_code(audio.wav_bytes(samples), name, text))
-            if code:
-                emit(code, args)
+        if args.auto:
+            listen_auto(cfg, name, write)
+        else:
+            args.paste = cfg["paste"] and not args.no_paste
+            key = args.hotkey or cfg["hotkey"]
+            print(f"ready. Hold {key} and talk through the {name} you want; let go to get it.\n"
+                  f"Double-tap {key} to keep listening hands-free, tap once more to finish. "
+                  "Ctrl-C to quit.\n")
+            hotkey.run(key, write, cfg["max_seconds"])
     except KeyboardInterrupt:
         print("\nstopped.")
     finally:
         backend.close()
+
+
+def listen_auto(cfg, name, write):
+    """No hotkey: the voice gate starts on speech and stops at a pause."""
+    frames = mic_frames()
+    print("measuring room noise, stay quiet for a second...")
+    floor = int(np.median([audio.level_db(next(frames)) for _ in range(33)]))
+    gate = VoiceGate(on_db=floor + 10, off_db=floor + 5,
+                     stop_frames=round(cfg["pause_seconds"] / 0.03))
+    print(f"listening. Talk through the {name} you want, then pause. Ctrl-C to quit.\n")
+    for samples in utterances(frames, gate, round(cfg["max_seconds"] / 0.03)):
+        print(f"[{len(samples) / audio.RATE:.1f} s heard, writing...]", file=sys.stderr)
+        write(samples)
 
 
 def main(argv=None):
@@ -148,6 +170,12 @@ def main(argv=None):
         s.add_argument("--backend", "-b", help="which network to use (default: voxtral)")
         s.add_argument("--out", "-o", help="also append the code to this file")
         s.add_argument("--no-copy", action="store_true", help="do not copy to the clipboard")
+        if name == "listen":
+            s.add_argument("--hotkey", "-k", help="key to hold or double-tap (default: alt_r)")
+            s.add_argument("--no-paste", action="store_true",
+                           help="do not paste at the cursor, only copy")
+            s.add_argument("--auto", action="store_true",
+                           help="no hotkey: start on speech, stop at a pause")
     args = p.parse_args(argv)
     try:
         cfg = config.load()

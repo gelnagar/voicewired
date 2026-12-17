@@ -7,10 +7,9 @@ Talk through the code you want, in plain language, and get the code.
   open audio model. There is no speech-to-text transcript in between.
 - **Runs on your laptop.** Nothing leaves the machine. Settings are picked from
   your chip so it stays cool.
-- **Hardly any commands.** You speak, you pause, the code appears. A small
-  hand-wired neural network (from
-  [Handwired-Python-neural-network](https://github.com/gelnagar/Handwired-Python-neural-network))
-  hears when you start and stop.
+- **Works like Wispr Flow.** Hold a hotkey and talk, or double-tap it to keep
+  listening hands-free. The code is pasted where your cursor is.
+- **Hardly any commands.** You describe what you want in plain language.
 - **JavaScript first, then whatever you like.** Add languages and other neural
   networks in a settings file.
 
@@ -20,9 +19,10 @@ Checked on a Linux test machine with no GPU:
 
 - A spoken clip ("I want a function called add that takes two numbers...")
   went through the voice gate and Voxtral and came back as correct JavaScript.
-- `pytest` passes (9 tests).
+- `pytest` passes (14 tests), including the hold and double-tap logic.
 
-Not yet checked: a live microphone, and a real laptop. The test machine had no
+Not yet checked: a live microphone, the real hotkey and paste, and a real
+laptop. The test machine had no
 microphone and no GPU, where one answer took over a minute. A laptop GPU should
 be far faster, but that speed is unmeasured.
 
@@ -50,7 +50,15 @@ microphone (`apt install libportaudio2`).
 voicewired listen
 ```
 
-Stay quiet for a second while it measures the room, then talk. For example:
+Then, in any app:
+
+| Do this | What happens |
+|---|---|
+| Hold right Option, talk, let go | Records while held, then writes the code |
+| Double-tap right Option | Keeps recording hands-free |
+| Tap right Option once more | Finishes and writes the code |
+
+The microphone is only open while it is recording. For example, say:
 
 > "Okay, so I want a function called add that takes two numbers, A and B, and
 > gives back their sum. Then make a constant called total and set it to add of
@@ -62,12 +70,19 @@ const add = (a, b) => a + b;
 const total = add(2, 3);
 ```
 
-The code is printed and copied to the clipboard. The first run downloads the
-model (about 3.2 GB).
+The code is pasted at your cursor, printed in the terminal and left on the
+clipboard. The first run downloads the model (about 3.2 GB).
+
+On a Mac, the app you run this from (Terminal, iTerm, ...) needs three
+permissions in System Settings → Privacy & Security: Microphone, Input
+Monitoring (to see the hotkey) and Accessibility (to paste).
 
 | Command | What it does |
 |---|---|
-| `voicewired listen` | Listen to the microphone and write code as you talk |
+| `voicewired listen` | Hotkey mode: hold or double-tap, then talk |
+| `voicewired listen -k f8` | Use another hotkey |
+| `voicewired listen --no-paste` | Only copy to the clipboard, do not paste |
+| `voicewired listen --auto` | No hotkey: start on speech, stop at a pause |
 | `voicewired listen -l python` | Same, in another language |
 | `voicewired listen -o notes.js` | Also append the code to a file |
 | `voicewired file clip.wav` | Write code from a recorded WAV file |
@@ -80,8 +95,8 @@ model (about 3.2 GB).
 - One small model: Voxtral Mini 3B, compressed to 4 bits (about 2.5 GB plus a
   0.7 GB audio part).
 - It uses half of the fast cores, and the built-in GPU on Apple Silicon.
-- The model only works after you finish an utterance. While you talk or sit
-  silent, only the 25-unit voice gate runs.
+- The model only works after you finish an utterance. Between utterances
+  nothing runs, and the microphone is closed.
 - Each answer is capped in length (`max_tokens`).
 
 ## Customize
@@ -91,7 +106,9 @@ Settings live in `~/.config/voicewired/config.toml`. Everything is optional.
 ```toml
 language = "javascript"      # the default output language
 backend = "voxtral"          # the default network
-pause_seconds = 1.5          # how long a silence ends an utterance
+hotkey = "alt_r"             # right Option; also ctrl_r, cmd_r, f8, ... or one character
+paste = true                 # paste at the cursor
+pause_seconds = 1.5          # --auto mode: how long a silence ends an utterance
 
 # Add a language
 [languages.rust]
@@ -138,14 +155,19 @@ you trust: the file runs as ordinary Python on your machine.
 ## How it works
 
 ```
-microphone ─► 30 ms frames ─► voice gate ─► utterance ─► Voxtral ─► code
-                              (hand-wired)   (WAV)        (llama.cpp)
+hotkey ─► microphone ─► utterance ─► Voxtral ─► code ─► paste at cursor
+                        (WAV)        (llama.cpp)
 ```
+
+In `--auto` mode there is no hotkey. A hand-wired neural network (built with
+[Handwired-Python-neural-network](https://github.com/gelnagar/Handwired-Python-neural-network))
+listens to loudness and decides when you started and stopped talking.
 
 | File | Job |
 |---|---|
 | `voicewired/handwired.py` | Builds neural networks from rules instead of training |
-| `voicewired/gate.py` | The voice gate: start after 3 loud frames, stop after a pause |
+| `voicewired/hotkey.py` | Hold and double-tap logic, recording, paste |
+| `voicewired/gate.py` | `--auto` mode's voice gate: start after 3 loud frames, stop after a pause |
 | `voicewired/audio.py` | Loudness, WAV reading and writing |
 | `voicewired/hardware.py` | Reads the chip and memory, picks cool settings |
 | `voicewired/backends.py` | The pluggable networks |
@@ -168,6 +190,8 @@ python -m pytest -q
 - llama.cpp labels its audio support experimental.
 - Only one compression level of the model is published for llama.cpp, so there
   is no smaller option for low-memory machines. It needs about 3.2 GB free.
-- The voice gate works on loudness, so a loud room can trigger it.
-- The code goes to the terminal and clipboard. It is not typed at your cursor.
+- The Fn key (Wispr Flow's default) cannot be used as the hotkey; the default
+  is right Option.
+- Pasting replaces whatever was on your clipboard.
+- In `--auto` mode the voice gate works on loudness, so a loud room can trigger it.
 - Each utterance is independent: the model does not remember earlier code.

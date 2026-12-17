@@ -12,7 +12,9 @@ from pathlib import Path
 DEFAULTS = {
     "language": "javascript",     # what comes out
     "backend": "voxtral",         # which neural network listens
-    "pause_seconds": 1.5,         # silence that ends an utterance
+    "hotkey": "alt_r",            # hold to talk, double-tap for hands-free (alt_r = right Option)
+    "paste": True,                # paste the code where your cursor is
+    "pause_seconds": 1.5,         # --auto mode: silence that ends an utterance
     "max_seconds": 60,            # longest single utterance
     "max_tokens": 600,            # cap on the length of the code written per utterance
     "languages": {

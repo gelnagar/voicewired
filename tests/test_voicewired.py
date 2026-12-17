@@ -151,3 +151,78 @@ def test_llama_server_command_uses_the_cool_profile():
     cmd = b.command()
     assert cmd[0] == "llama-server" and "ggml-org/Voxtral-Mini-3B-2507-GGUF:Q4_K_M" in cmd
     assert cmd[cmd.index("-t") + 1] == "4" and cmd[cmd.index("-ngl") + 1] == "99"
+
+
+# ---- hotkey -------------------------------------------------------------
+from voicewired.hotkey import HotkeyMachine, loop
+
+
+def test_hold_to_talk():
+    m = HotkeyMachine()
+    assert m.down(0.0) == "start"
+    assert m.down(0.5) is None                 # auto-repeat is ignored
+    assert m.up(2.0) == "send"
+    assert m.state == "idle"
+
+
+def test_double_tap_locks_on_and_one_more_tap_finishes():
+    m = HotkeyMachine()
+    assert m.down(0.0) == "start"
+    assert m.up(0.1) is None                   # first tap
+    assert m.tick(0.2) is None
+    assert m.down(0.3) is None and m.state == "locked"
+    assert m.up(0.4) is None
+    assert m.tick(30.0) is None                # stays on with hands off the keyboard
+    assert m.down(31.0) == "send"
+    assert m.up(31.1) is None and m.state == "idle"
+
+
+def test_single_stray_tap_is_thrown_away():
+    m = HotkeyMachine()
+    assert m.down(0.0) == "start"
+    assert m.up(0.1) is None
+    assert m.tick(0.3) is None
+    assert m.tick(0.6) == "cancel" and m.state == "idle"
+
+
+class _FakeRecorder:
+    def __init__(self):
+        self.log = []
+
+    def start(self):
+        self.log.append("start")
+
+    def stop(self):
+        self.log.append("stop")
+        return np.zeros(audio.RATE * 2, dtype=np.int16)
+
+
+def _play(script, **kw):
+    """script: list of (clock time, event or None)."""
+    it, now = iter(script + [(None, "quit")]), [0.0]
+
+    def next_event():
+        t, e = next(it)
+        if e == "quit":
+            return "quit"
+        now[0] = t
+        return (e, t) if e else None
+
+    rec, handled = _FakeRecorder(), []
+    loop(next_event, HotkeyMachine(), rec, handled.append, clock=lambda: now[0],
+         say=lambda text: None, **kw)
+    return rec.log, handled
+
+
+def test_loop_records_on_hold_and_sends_on_release():
+    log, handled = _play([(0.0, "down"), (1.0, None), (2.0, "up")])
+    assert log == ["start", "stop"] and len(handled) == 1
+
+
+def test_loop_cancels_a_stray_tap_and_stops_a_forgotten_session():
+    log, handled = _play([(0.0, "down"), (0.1, "up"), (0.6, None)])
+    assert log == ["start", "stop"] and handled == []
+    log, handled = _play([(0.0, "down"), (0.1, "up"), (0.2, "down"), (0.3, "up"),
+                          (5.0, None), (11.0, None), (12.0, "down"), (12.1, "up")],
+                         max_seconds=10)
+    assert log[:2] == ["start", "stop"] and len(handled) >= 1
