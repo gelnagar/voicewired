@@ -1,0 +1,153 @@
+import json
+import random
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import numpy as np
+import pytest
+
+from voicewired import audio, backends, cli, config, hardware, prompts
+from voicewired.gate import VoiceGate, build_gate, gate_reference
+
+
+def test_gate_network_matches_plain_python():
+    params = dict(on_db=40, off_db=35, start_frames=3, stop_frames=8)
+    circuit, outs = build_gate(**params)
+    rng = random.Random(1)
+    state, starts = (0, 0, 0), 0
+    for _ in range(20000):
+        # runs of similar loudness, so the gate really opens and closes
+        level = rng.choice([20, 34, 35, 39, 40, 41, 70]) if rng.random() < 0.2 else level_prev(state, rng)
+        got = tuple(int(v) for v in circuit.run(outs, level=level, speaking=state[0],
+                                                loud=state[1], quiet=state[2]))
+        assert got == gate_reference(level, *state, **params)
+        starts += got[0] and not state[0]
+        state = got
+    assert starts > 50
+
+
+def level_prev(state, rng):
+    return 60 if (state[1] > 0) ^ (rng.random() < 0.1) else 20
+
+
+def _tone(seconds, amplitude):
+    t = np.arange(int(seconds * audio.RATE)) / audio.RATE
+    return (amplitude * np.sin(2 * np.pi * 220 * t)).astype(np.int16)
+
+
+def test_utterances_cut_at_pauses():
+    rng = np.random.default_rng(0)
+    quiet = lambda s: rng.integers(-20, 20, int(s * audio.RATE)).astype(np.int16)
+    stream = np.concatenate([quiet(1), _tone(2, 8000), quiet(0.3), _tone(1, 8000), quiet(2),
+                             _tone(1.5, 8000), quiet(2)])
+    gate = VoiceGate(on_db=40, off_db=35, stop_frames=30)
+    cuts = list(cli.utterances(audio.frames(stream), gate, max_frames=2000))
+    lengths = [len(c) / audio.RATE for c in cuts]
+    assert len(cuts) == 2                       # the 0.3 s gap does not split the first one
+    assert 3.3 < lengths[0] < 4.7 and 1.5 < lengths[1] < 2.9
+
+
+def test_utterance_is_cut_at_the_maximum_length():
+    gate = VoiceGate(on_db=40, off_db=35)
+    cuts = list(cli.utterances(audio.frames(_tone(10, 8000)), gate, max_frames=100))
+    assert cuts and all(len(c) <= 110 * audio.FRAME for c in cuts)
+
+
+def test_wav_round_trip(tmp_path):
+    x = _tone(0.5, 5000)
+    (tmp_path / "a.wav").write_bytes(audio.wav_bytes(x))
+    assert np.array_equal(audio.read_wav(tmp_path / "a.wav"), x)
+    assert audio.level_db(np.zeros(480, dtype=np.int16)) == 0
+    assert audio.level_db(x[:480]) > 60
+
+
+def test_profile_uses_half_the_cores_and_the_gpu_on_apple_silicon():
+    mac = hardware.Hardware("Darwin", "arm64", "Apple M3", cores=8, ram_gb=16)
+    p = hardware.profile(mac)
+    assert (p.threads, p.gpu_layers) == (4, 99)
+    intel = hardware.Hardware("Linux", "x86_64", "Intel", cores=4, ram_gb=4)
+    p = hardware.profile(intel)
+    assert (p.threads, p.gpu_layers) == (2, 0)
+    assert any("memory" in n for n in p.notes)
+    assert hardware.detect().cores >= 1
+
+
+def test_javascript_is_the_default_language_and_fences_are_removed():
+    cfg = config.load("/nonexistent/config.toml")
+    name, text = prompts.instructions(cfg)
+    assert name == "JavaScript" and "JavaScript" in text
+    assert prompts.instructions(cfg, "python")[0] == "Python"
+    with pytest.raises(ValueError):
+        prompts.instructions(cfg, "cobol")
+    assert prompts.clean_code("```javascript\nconst a = 1;\n```") == "const a = 1;"
+    assert prompts.clean_code("const a = 1;") == "const a = 1;"
+
+
+def test_config_file_adds_languages_and_networks(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('language = "rust"\n[languages.rust]\nname = "Rust"\nhint = "Idiomatic."\n')
+    net = tmp_path / "my_net.py"
+    net.write_text("def speech_to_code(wav, language, instructions):\n"
+                   "    return f'{language}:{len(wav)}'\n")
+    config.add_net("mine", net, path)
+    cfg = config.load(path)
+    assert prompts.instructions(cfg)[0] == "Rust"
+    assert "voxtral" in cfg["backends"]                 # defaults are kept
+    backend = backends.make(cfg, "mine")
+    assert backend.speech_to_code(b"12345", "Rust", "") == "Rust:5"
+    with pytest.raises(ValueError):
+        config.add_net("mine", net, path)               # no silent overwrite
+    with pytest.raises(ValueError):
+        backends.make(cfg, "nope")
+
+
+class _Fake(BaseHTTPRequestHandler):
+    seen = []
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        _Fake.seen.append(body)
+        reply = {"choices": [{"message": {"content": "```js\nconst x = 1;\n```"}}]}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def fake_server():
+    server = HTTPServer(("127.0.0.1", 0), _Fake)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _Fake.seen.clear()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_file_command_sends_audio_and_prints_code(fake_server, tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'backend = "local"\n[backends.local]\ntype = "server"\nurl = "{fake_server}"\n')
+    monkeypatch.setenv("VOICEWIRED_CONFIG", str(cfg))
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(audio.wav_bytes(_tone(0.5, 5000)))
+    out = tmp_path / "out.js"
+    cli.main(["file", str(wav), "--no-copy", "--out", str(out)])
+    assert capsys.readouterr().out.strip() == "const x = 1;"
+    assert out.read_text() == "const x = 1;\n\n"
+    audio_part, text_part = _Fake.seen[0]["messages"][0]["content"]
+    assert audio_part["type"] == "input_audio" and audio_part["input_audio"]["format"] == "wav"
+    assert "JavaScript" in text_part["text"]
+    assert _Fake.seen[0]["temperature"] == 0
+
+
+def test_llama_server_command_uses_the_cool_profile():
+    prof = hardware.Profile(threads=4, gpu_layers=99, notes=[])
+    b = backends.make(config.load("/nonexistent"), profile=prof)
+    cmd = b.command()
+    assert cmd[0] == "llama-server" and "ggml-org/Voxtral-Mini-3B-2507-GGUF:Q4_K_M" in cmd
+    assert cmd[cmd.index("-t") + 1] == "4" and cmd[cmd.index("-ngl") + 1] == "99"
