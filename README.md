@@ -19,7 +19,7 @@ Checked on a Linux test machine with no GPU:
 
 - A spoken clip ("I want a function called add that takes two numbers...")
   went through the voice gate and Voxtral and came back as correct JavaScript.
-- `pytest` passes (14 tests), including the hold and double-tap logic.
+- `pytest` passes (20 tests), including the hold and double-tap logic.
 
 Not yet checked: a live microphone, the real hotkey and paste, and a real
 laptop. The test machine had no
@@ -177,7 +177,9 @@ listens to loudness and decides when you started and stopped talking.
 | `voicewired/gate.py` | `--auto` mode's voice gate: start after 3 loud frames, stop after a pause |
 | `voicewired/audio.py` | Loudness, WAV reading and writing |
 | `voicewired/hardware.py` | Reads the chip and memory, picks cool settings |
-| `voicewired/backends.py` | The pluggable networks |
+| `voicewired/backends.py` | The pluggable networks, including the sounds-first chain |
+| `voicewired/phonemes.py` | Sounds-first stage 1: wav2vec2 speech to phonemes |
+| `voicewired/lexicon.py` | Sounds-first stage 2: phonemes to words and symbols by pronunciation |
 | `voicewired/prompts.py` | The instruction sent with the audio, per language |
 | `voicewired/config.py` | Defaults and the settings file |
 | `voicewired/cli.py` | The commands |
@@ -191,6 +193,57 @@ pip install -e ".[test]"
 ```bash
 python -m pytest -q
 ```
+
+## Sounds first
+
+A second backend that goes by pronunciation before any language model is
+involved. Three stages, one after another:
+
+```
+microphone ─► wav2vec2 ─► phonemes ─► sound matching ─► Mistral cleanup ─► code
+              (hears)     (sounds)    (words by sound)  (chosen language)
+```
+
+| Stage | What it does | What it knows |
+|---|---|---|
+| 1. wav2vec2 | Writes down the speech sounds (phonemes) | Sounds only. No words, no code. |
+| 2. Sound matching | Cuts the phonemes into the words whose pronunciation fits, and turns spoken symbol names into characters | A pronunciation dictionary. No language model. |
+| 3. Mistral cleanup | Tidies the result into code in the language you chose | The same Mistral model file as the default backend, used as text only |
+
+Anything that fits no pronunciation is kept as its sound, so a made-up name
+like "zorblat" comes through as `zorblat`.
+
+```bash
+pip install -e ".[phoneme]"
+```
+
+```bash
+voicewired listen --backend sounds --literal -l python
+```
+
+It prints what it heard at each stage:
+
+```
+  sounds: print / ohpuhnperren / kwoht / huhlohkahmuhwerld / kwoht / klohzperren
+  words:  print / open paren / quote / hello comma world / quote / close paren
+print("hello, world")
+```
+
+The first run downloads the wav2vec2 model (1.3 GB) and a pronunciation
+dictionary (3.5 MB). Set `backend = "sounds"` in the settings to make it the
+default.
+
+Tested on seven synthesized clips through the real models:
+
+| Result | Clips |
+|---|---|
+| Correct (4) | the plain-language `add` function, `df = pd.DataFrame()`, `print("hello, world")`, `const items = [1, 2, 3];` |
+| Partly right (3) | a two-line pandas clip (first line right, second garbled), and two clips of made-up names (names heard correctly, but the cleanup changed the punctuation) |
+
+Stages 1 and 2 are fast (under 5 seconds on a CPU) and mostly accurate. The
+weak point is stage 3: the 3B Mistral model sometimes rewrites what it was
+given. You can point the cleanup at a larger Mistral model with `model =` under
+`[backends.sounds]`; that is untested.
 
 ## Literal dictation
 

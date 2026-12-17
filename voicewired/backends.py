@@ -1,7 +1,9 @@
 """Backends: the neural network that turns sound into code.
 
-Three kinds, chosen by "type" in the config:
-  llama-server  a local model file run by llama.cpp (the default, Voxtral)
+Four kinds, chosen by "type" in the config:
+  llama-server  a local model file run by llama.cpp (Voxtral hears the audio itself)
+  sounds        sounds first: wav2vec2 writes down the phonemes, they are matched
+                to words by pronunciation, and a Mistral model cleans that up into code
   server        any already-running server that speaks the OpenAI chat format
                 and accepts audio
   python        your own network in a .py file that defines
@@ -14,8 +16,25 @@ import shutil
 import subprocess
 import time
 import urllib.error
+import sys
 import urllib.request
 from pathlib import Path
+
+SOUNDS_NOTE = """
+
+You are not given audio. A phoneme recogniser heard the speaker and matched words by sound only, so expect wrong homophones and near-misses (to/two, at/add, some/sum, be/B, one/want). " / " is a pause, and a token starting with ~ is a raw sound.
+
+Heard: {words}"""
+
+LITERAL_NOTE = """This is {language} code that was dictated aloud and matched to words by sound. The symbols are already in place. Tidy it into valid {language} code:
+- remove the extra spaces
+- join names that were split into small words (for example "read _ csv" is read_csv)
+- a token starting with ~ is a name spelled by its sound: keep it as a name, without the ~
+- "\\n" means start a new line
+- do not add, remove or change any symbol
+Output only the code, with no explanation and no Markdown fences.
+
+Dictated: {line}"""
 
 
 class Server:
@@ -34,12 +53,14 @@ class Server:
             body["model"] = self.model
         return body
 
-    def speech_to_code(self, wav, language, instructions):
-        req = urllib.request.Request(self.url + "/v1/chat/completions",
-                                     json.dumps(self.payload(wav, instructions)).encode(),
+    def post(self, body):
+        req = urllib.request.Request(self.url + "/v1/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=600) as r:
             return json.load(r)["choices"][0]["message"]["content"]
+
+    def speech_to_code(self, wav, language, instructions):
+        return self.post(self.payload(wav, instructions))
 
     def healthy(self):
         try:
@@ -101,6 +122,59 @@ class LlamaServer(Server):
             self.process.wait(timeout=10)
 
 
+class SoundsFirst(LlamaServer):
+    """Sounds first. Three stages, one after the other:
+
+      1. wav2vec2 hears the audio and writes phonemes (pronunciation only)
+      2. the phonemes are matched to words by pronunciation (no language model)
+      3. a Mistral model cleans that up into code in the chosen language
+    """
+
+    def __init__(self, phoneme_model=None, show_sounds=True, **kw):
+        super().__init__(**kw)
+        from . import lexicon, phonemes
+        self._phonemes, self._lexicon_module = phonemes, lexicon
+        self.recogniser = phonemes.PhonemeModel(phoneme_model or phonemes.MODEL)
+        self.lexicon, self.show_sounds = None, show_sounds
+        self.literal = False             # set by the command line for --literal
+
+    def start(self, **kw):
+        super().start(**kw)
+        self.recogniser.load()
+        if self.lexicon is None:
+            self.lexicon = self._lexicon_module.load()
+
+    def hear(self, wav):
+        """WAV bytes -> (tokens matched by sound, sound spelling)."""
+        import io
+        import wave
+
+        import numpy as np
+        with wave.open(io.BytesIO(wav)) as w:
+            samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+        if self.lexicon is None:
+            self.lexicon = self._lexicon_module.load()
+        heard = self.recogniser.phonemes(samples)
+        return self.lexicon.decode(heard), self._phonemes.respell(heard).replace("-", "")
+
+    def cleanup_prompt(self, tokens, language, instructions):
+        if self.literal:
+            line = " ".join(self._lexicon_module.symbolize(tokens)).replace("\n", "\\n")
+            return LITERAL_NOTE.format(language=language, line=line)
+        return instructions + SOUNDS_NOTE.format(words=" ".join(tokens))
+
+    def speech_to_code(self, wav, language, instructions):
+        tokens, sounds = self.hear(wav)
+        if self.show_sounds:
+            print(f"  sounds: {sounds}\n  words:  {' '.join(tokens)}", file=sys.stderr)
+        if not [t for t in tokens if t != "/"]:
+            return ""
+        self.start()
+        text = self.cleanup_prompt(tokens, language, instructions)
+        return self.post({"messages": [{"role": "user", "content": text}],
+                          "temperature": 0, "max_tokens": self.max_tokens})
+
+
 class PythonNet:
     """Your own network: a .py file with speech_to_code(wav_bytes, language, instructions)."""
 
@@ -120,7 +194,7 @@ class PythonNet:
         pass
 
 
-KINDS = {"llama-server": LlamaServer, "server": Server, "python": PythonNet}
+KINDS = {"llama-server": LlamaServer, "sounds": SoundsFirst, "server": Server, "python": PythonNet}
 
 
 def make(cfg, name=None, profile=None):

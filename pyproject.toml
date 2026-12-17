@@ -11,6 +11,7 @@ dependencies = ["numpy", "sounddevice", "pynput"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+phoneme = ["torch", "transformers", "wordfreq"]
 
 [project.scripts]
 voicewired = "voicewired.cli:main"

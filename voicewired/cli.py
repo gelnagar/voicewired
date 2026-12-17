@@ -101,7 +101,9 @@ def cmd_add(args, cfg):
 
 
 def _backend(args, cfg):
-    return backends.make(cfg, args.backend, hardware.profile(hardware.detect()))
+    backend = backends.make(cfg, args.backend, hardware.profile(hardware.detect()))
+    backend.literal = args.literal or cfg["literal"]
+    return backend
 
 
 def cmd_file(args, cfg):

@@ -46,6 +46,12 @@ DEFAULTS = {
         "voxtral": {"type": "llama-server",
                     "model": "ggml-org/Voxtral-Mini-3B-2507-GGUF:Q4_K_M",
                     "port": 8791},
+        # Sounds first: phonemes -> words by pronunciation -> Mistral cleanup.
+        # The cleanup uses the same Mistral model file as "voxtral", as text only.
+        "sounds": {"type": "sounds",
+                   "phoneme_model": "facebook/wav2vec2-lv-60-espeak-cv-ft",
+                   "model": "ggml-org/Voxtral-Mini-3B-2507-GGUF:Q4_K_M",
+                   "port": 8791},
     },
 }
 

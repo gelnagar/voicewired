@@ -275,3 +275,69 @@ def test_literal_mode_uses_the_literal_instruction_with_examples():
     assert "pd.Series()" in normal and "pd.Series()" in literal
     cfg["languages"]["rust"] = {"name": "Rust"}          # a language without examples still works
     assert "Examples" not in prompts.instructions(cfg, "rust", literal=True)[1]
+
+
+# ---- sounds-first backend ------------------------------------------------
+from voicewired import lexicon, phonemes
+
+
+def _small_lexicon():
+    entries = [(w, p.split(), 0.5) for w, prons in lexicon.CODE_WORDS.items()
+               for p in prons.split(" | ")]
+    entries += [(l, p.split(), 0.8) for l, p in lexicon.LETTERS.items()]
+    entries += [("hello", "HH AH L OW".split(), 1.0), ("world", "W ER L D".split(), 1.0),
+                ("one", "W AH N".split(), 1.0), ("to", "T UW".split(), 0.3),
+                ("three", "TH R IY".split(), 1.0), ("items", "AY T AH M Z".split(), 1.5)]
+    return lexicon.Lexicon(entries)
+
+
+def test_ctc_decode_merges_repeats_drops_blanks_and_marks_pauses():
+    names = {1: "p", 2: "ɪ", 3: "n"}
+    ids = [0, 1, 1, 0, 2, 2, 2, 0, 0, 3] + [0] * 12 + [1, 1]
+    assert phonemes.ctc_decode(ids, 0, names) == ["p", "ɪ", "n", "/", "p"]
+    assert phonemes.respell(["oʊ", "p", "ə", "n", "/", "k", "w", "oʊ", "t"]) == "oh-p-uh-n / k-w-oh-t"
+
+
+def test_sounds_are_matched_to_words_by_pronunciation():
+    lex = _small_lexicon()
+    heard = ("p ɹ ɪ n t / oʊ p ə n p ɚ ɹ ɛ n / k w oʊ t / h ə l oʊ k ɑː m ə w ɜː l d / "
+             "k w oʊ t / k l oʊ z p ɚ ɹ ɛ n").split()
+    tokens = lex.decode(heard)
+    assert " ".join(tokens) == ("print / open paren / quote / hello comma world / "
+                                "quote / close paren")
+    assert " ".join(lexicon.symbolize(tokens)) == 'print ( " hello , world " )'
+
+
+def test_mishearings_letters_numbers_and_unknown_names():
+    lex = _small_lexicon()
+    # "paren" heard with a wrong vowel still matches; D F said as letters becomes df
+    tokens = lex.decode("d iː ɛ f iː k w əl z oʊ p ə n p ɚ ɹ ɪ n".split())
+    assert lexicon.symbolize(tokens) == ["df", "=", "("]
+    # "to" between symbols is the number two
+    tokens = lex.decode("oʊ p ə n b ɹ æ k ɪ t w ʌ n k ɑː m ə t uː k ɑː m ə θ ɹ iː".split())
+    assert lexicon.symbolize(tokens) == ["[", "1", ",", "2", ",", "3"]
+    # a made-up name fits no pronunciation, so it is kept as its sound
+    tokens = lex.decode("z oːɹ b l æ t iː k w əl z".split())
+    assert tokens == ["~zorblat", "equals"]
+
+
+class _FakeRecogniser:
+    def load(self):
+        pass
+
+    def phonemes(self, samples):
+        return "p ɹ ɪ n t / oʊ p ə n p ɚ ɹ ɛ n / k l oʊ z p ɚ ɹ ɛ n".split()
+
+
+def test_sounds_backend_sends_text_not_audio_to_the_cleanup_model(fake_server):
+    cfg = config.load("/nonexistent")
+    cfg["backends"]["sounds"]["port"] = int(fake_server.rsplit(":", 1)[1])
+    for literal, expect in ((True, "Dictated: print ( )"),
+                            (False, "Heard: print / open paren / close paren")):
+        b = backends.make(cfg, "sounds")
+        b.recogniser, b.lexicon, b.show_sounds, b.literal = _FakeRecogniser(), _small_lexicon(), False, literal
+        name, text = prompts.instructions(cfg, "python", literal)
+        out = b.speech_to_code(audio.wav_bytes(_tone(0.5, 5000)), name, text)
+        assert prompts.clean_code(out) == "const x = 1;"
+        content = _Fake.seen[-1]["messages"][0]["content"]
+        assert isinstance(content, str) and expect in content     # text only: no audio part
