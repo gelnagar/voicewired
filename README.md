@@ -195,3 +195,7 @@ python -m pytest -q
 - Pasting replaces whatever was on your clipboard.
 - In `--auto` mode the voice gate works on loudness, so a loud room can trigger it.
 - Each utterance is independent: the model does not remember earlier code.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
