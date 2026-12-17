@@ -13,16 +13,34 @@ DEFAULTS = {
     "language": "javascript",     # what comes out
     "backend": "voxtral",         # which neural network listens
     "hotkey": "alt_r",            # hold to talk, double-tap for hands-free (alt_r = right Option)
+    "literal": False,             # true: always write exactly what is dictated, never interpret
     "auto_update": False,         # true: every `voicewired listen` pulls the latest code first
     "paste": True,                # paste the code where your cursor is
     "pause_seconds": 1.5,         # --auto mode: silence that ends an utterance
     "max_seconds": 60,            # longest single utterance
     "max_tokens": 600,            # cap on the length of the code written per utterance
     "languages": {
-        "javascript": {"name": "JavaScript",
-                       "hint": "Use modern JavaScript: const and let, arrow functions where natural."},
-        "typescript": {"name": "TypeScript", "hint": "Add type annotations."},
-        "python": {"name": "Python", "hint": "Follow PEP 8."},
+        # "examples" show the model how literal dictation maps to characters.
+        # Without them it tends to guess at what you meant instead.
+        "javascript": {
+            "name": "JavaScript",
+            "hint": "Use modern JavaScript: const and let, arrow functions where natural.",
+            "examples": [
+                ["const x equals open bracket one comma two close bracket semicolon",
+                 "const x = [1, 2];"],
+                ["console dot log open paren quote hi quote close paren semicolon",
+                 'console.log("hi");']]},
+        "typescript": {
+            "name": "TypeScript", "hint": "Add type annotations.",
+            "examples": [
+                ["const n colon number equals five semicolon", "const n: number = 5;"],
+                ["console dot log open paren quote hi quote close paren semicolon",
+                 'console.log("hi");']]},
+        "python": {
+            "name": "Python", "hint": "Follow PEP 8.",
+            "examples": [
+                ["x equals n p dot zeros open paren three close paren", "x = np.zeros(3)"],
+                ["s equals p d dot series open paren close paren", "s = pd.Series()"]]},
     },
     "backends": {
         "voxtral": {"type": "llama-server",

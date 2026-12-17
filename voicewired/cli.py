@@ -105,7 +105,7 @@ def _backend(args, cfg):
 
 
 def cmd_file(args, cfg):
-    name, text = prompts.instructions(cfg, args.language)
+    name, text = prompts.instructions(cfg, args.language, args.literal or cfg["literal"])
     backend = _backend(args, cfg)
     try:
         wav = audio.wav_bytes(audio.read_wav(args.path))
@@ -133,7 +133,7 @@ def pull_then_restart(argv):
 
 
 def cmd_listen(args, cfg):
-    name, text = prompts.instructions(cfg, args.language)
+    name, text = prompts.instructions(cfg, args.language, args.literal or cfg["literal"])
     backend = _backend(args, cfg)
 
     def write(samples):
@@ -190,6 +190,8 @@ def main(argv=None):
         s.add_argument("--backend", "-b", help="which network to use (default: voxtral)")
         s.add_argument("--out", "-o", help="also append the code to this file")
         s.add_argument("--no-copy", action="store_true", help="do not copy to the clipboard")
+        s.add_argument("--literal", action="store_true",
+                       help="write exactly the symbols and names I say, do not interpret")
         if name == "listen":
             s.add_argument("--hotkey", "-k", help="key to hold or double-tap (default: alt_r)")
             s.add_argument("--no-paste", action="store_true",

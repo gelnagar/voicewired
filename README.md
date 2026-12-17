@@ -87,6 +87,7 @@ Monitoring (to see the hotkey) and Accessibility (to paste).
 | `voicewired listen -o notes.js` | Also append the code to a file |
 | `voicewired update` | Pull the latest code from GitHub (reinstalls if dependencies changed) |
 | `voicewired listen -u` | Pull first, then start listening |
+| `voicewired listen --literal` | Write exactly the symbols I name ("open paren", "dot", "comma"), do not interpret |
 | `voicewired file clip.wav` | Write code from a recorded WAV file |
 | `voicewired backends` | List the networks and languages available |
 | `voicewired add NAME FILE.py` | Add your own neural network |
@@ -110,13 +111,16 @@ language = "javascript"      # the default output language
 backend = "voxtral"          # the default network
 hotkey = "alt_r"             # right Option; also ctrl_r, cmd_r, f8, ... or one character
 paste = true                 # paste at the cursor
+literal = false              # true: always write exactly what is dictated
 auto_update = false          # true: every `voicewired listen` pulls the latest code first
 pause_seconds = 1.5          # --auto mode: how long a silence ends an utterance
 
-# Add a language
+# Add a language. The examples teach the model how you dictate symbols.
 [languages.rust]
 name = "Rust"
 hint = "Write idiomatic Rust."
+examples = [["let x equals vec bang open bracket one comma two close bracket semicolon",
+             "let x = vec![1, 2];"]]
 
 # Add a model file from your computer
 [backends.my-model]
@@ -187,6 +191,22 @@ pip install -e ".[test]"
 ```bash
 python -m pytest -q
 ```
+
+## Literal dictation
+
+You can also say the symbols themselves: "D F equals P D dot data frame, open
+paren, close paren" for `df = pd.DataFrame()`.
+
+Tested with four synthesized clips (three Python, one JavaScript):
+
+| Mode | Result |
+|---|---|
+| Default | 3 of 4 correct. The model sometimes guesses at what you meant: the clip above became `pd.read_csv(...)`. |
+| `--literal` | 4 of 4 correct. |
+
+So use `--literal` (or `literal = true` in the settings) when you want exactly
+what you say. These were clear synthetic voices and short lines; real speech
+and longer dictation are untested.
 
 ## Limits
 

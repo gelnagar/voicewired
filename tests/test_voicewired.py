@@ -265,3 +265,13 @@ def test_update_pulls_new_commits_and_reinstalls_only_when_needed(tmp_path):
 
     with pytest.raises(RuntimeError):
         updater.update(tmp_path / "nowhere")
+
+
+def test_literal_mode_uses_the_literal_instruction_with_examples():
+    cfg = config.load("/nonexistent/config.toml")
+    normal = prompts.instructions(cfg, "python")[1]
+    literal = prompts.instructions(cfg, "python", literal=True)[1]
+    assert "plain language" in normal and "plain language" not in literal
+    assert "pd.Series()" in normal and "pd.Series()" in literal
+    cfg["languages"]["rust"] = {"name": "Rust"}          # a language without examples still works
+    assert "Examples" not in prompts.instructions(cfg, "rust", literal=True)[1]
