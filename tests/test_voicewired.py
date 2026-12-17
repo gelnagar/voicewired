@@ -226,3 +226,42 @@ def test_loop_cancels_a_stray_tap_and_stops_a_forgotten_session():
                           (5.0, None), (11.0, None), (12.0, "down"), (12.1, "up")],
                          max_seconds=10)
     assert log[:2] == ["start", "stop"] and len(handled) >= 1
+
+
+# ---- update -------------------------------------------------------------
+import subprocess
+
+from voicewired import update as updater
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                    "commit.gpgsign=false", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_update_pulls_new_commits_and_reinstalls_only_when_needed(tmp_path):
+    origin, laptop = tmp_path / "origin", tmp_path / "laptop"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "pyproject.toml").write_text("v1")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "one")
+    _git(tmp_path, "clone", "-q", str(origin), str(laptop))
+    said, installs = [], []
+    run = lambda: updater.update(laptop, log=said.append, install=installs.append)
+
+    assert run() is False and said[-1] == "already up to date."
+
+    (origin / "code.py").write_text("x = 1")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "add code")
+    assert run() is True and (laptop / "code.py").exists() and installs == []
+    assert "add code" in said[-1]
+
+    (origin / "pyproject.toml").write_text("v2")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "new dependency")
+    assert run() is True and installs == [laptop]
+
+    with pytest.raises(RuntimeError):
+        updater.update(tmp_path / "nowhere")

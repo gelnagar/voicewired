@@ -1,5 +1,6 @@
-"""Command line:  voicewired doctor | listen | file | add | backends"""
+"""Command line:  voicewired doctor | listen | file | add | backends | update"""
 import argparse
+import os
 import queue
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import sys
 
 import numpy as np
 
-from . import audio, backends, config, hardware, hotkey, prompts
+from . import audio, backends, config, hardware, hotkey, prompts, update
 from .gate import VoiceGate
 
 
@@ -113,6 +114,24 @@ def cmd_file(args, cfg):
         backend.close()
 
 
+def cmd_update(args, cfg):
+    update.update()
+
+
+def pull_then_restart(argv):
+    """Pull first; if new code arrived, start again so the new code is what runs."""
+    if os.environ.get("VOICEWIRED_UPDATED"):
+        return
+    try:
+        changed = update.update()
+    except RuntimeError as e:
+        print(f"could not update, carrying on with the current code ({e})", file=sys.stderr)
+        return
+    if changed:
+        os.environ["VOICEWIRED_UPDATED"] = "1"
+        os.execv(sys.executable, [sys.executable, "-m", "voicewired.cli", *argv])
+
+
 def cmd_listen(args, cfg):
     name, text = prompts.instructions(cfg, args.language)
     backend = _backend(args, cfg)
@@ -157,6 +176,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="voicewired", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="show the chip, the chosen settings and what is missing")
+    sub.add_parser("update", help="pull the latest code from GitHub")
     sub.add_parser("backends", help="list the networks and languages you can use")
     add = sub.add_parser("add", help="add your own network from a .py file")
     add.add_argument("name")
@@ -174,12 +194,16 @@ def main(argv=None):
             s.add_argument("--hotkey", "-k", help="key to hold or double-tap (default: alt_r)")
             s.add_argument("--no-paste", action="store_true",
                            help="do not paste at the cursor, only copy")
+            s.add_argument("--update", "-u", action="store_true",
+                           help="pull the latest code from GitHub before starting")
             s.add_argument("--auto", action="store_true",
                            help="no hotkey: start on speech, stop at a pause")
     args = p.parse_args(argv)
     try:
         cfg = config.load()
-        {"doctor": cmd_doctor, "backends": cmd_backends, "add": cmd_add,
+        if args.command == "listen" and (args.update or cfg["auto_update"]):
+            pull_then_restart(sys.argv[1:] if argv is None else argv)
+        {"update": cmd_update, "doctor": cmd_doctor, "backends": cmd_backends, "add": cmd_add,
          "file": cmd_file, "listen": cmd_listen}[args.command](args, cfg)
     except (ValueError, RuntimeError, OSError) as e:
         sys.exit(f"voicewired: {e}")

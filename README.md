@@ -85,6 +85,8 @@ Monitoring (to see the hotkey) and Accessibility (to paste).
 | `voicewired listen --auto` | No hotkey: start on speech, stop at a pause |
 | `voicewired listen -l python` | Same, in another language |
 | `voicewired listen -o notes.js` | Also append the code to a file |
+| `voicewired update` | Pull the latest code from GitHub (reinstalls if dependencies changed) |
+| `voicewired listen -u` | Pull first, then start listening |
 | `voicewired file clip.wav` | Write code from a recorded WAV file |
 | `voicewired backends` | List the networks and languages available |
 | `voicewired add NAME FILE.py` | Add your own neural network |
@@ -108,6 +110,7 @@ language = "javascript"      # the default output language
 backend = "voxtral"          # the default network
 hotkey = "alt_r"             # right Option; also ctrl_r, cmd_r, f8, ... or one character
 paste = true                 # paste at the cursor
+auto_update = false          # true: every `voicewired listen` pulls the latest code first
 pause_seconds = 1.5          # --auto mode: how long a silence ends an utterance
 
 # Add a language

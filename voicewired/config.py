@@ -13,6 +13,7 @@ DEFAULTS = {
     "language": "javascript",     # what comes out
     "backend": "voxtral",         # which neural network listens
     "hotkey": "alt_r",            # hold to talk, double-tap for hands-free (alt_r = right Option)
+    "auto_update": False,         # true: every `voicewired listen` pulls the latest code first
     "paste": True,                # paste the code where your cursor is
     "pause_seconds": 1.5,         # --auto mode: silence that ends an utterance
     "max_seconds": 60,            # longest single utterance
