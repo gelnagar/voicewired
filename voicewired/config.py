@@ -42,6 +42,9 @@ DEFAULTS = {
                 ["x equals n p dot zeros open paren three close paren", "x = np.zeros(3)"],
                 ["s equals p d dot series open paren close paren", "s = pd.Series()"]]},
     },
+    # Extra pronunciations per language, added with `voicewired learn`:
+    # vocabulary.python = { "sklearn" = "S K L ER N" }
+    "vocabulary": {},
     "backends": {
         "voxtral": {"type": "llama-server",
                     "model": "ggml-org/Voxtral-Mini-3B-2507-GGUF:Q4_K_M",
@@ -92,3 +95,20 @@ def add_net(name, source, path=None):
     with path.open("a") as f:
         f.write(f'\n[backends.{name}]\ntype = "python"\npath = "{dest.as_posix()}"\n')
     return dest
+
+
+def add_pronunciation(language, token, phones, path=None):
+    """Remember how a token is pronounced, for one language's network."""
+    path = Path(path) if path else config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = load(path).get("vocabulary", {}).get(language, {})
+    if token in existing:
+        raise ValueError(f"{token!r} already has a pronunciation for {language}: {existing[token]}")
+    text = path.read_text() if path.exists() else ""
+    header = f"[vocabulary.{language}]"
+    line = f'"{token}" = "{phones}"\n'
+    if header in text:
+        text = text.replace(header + "\n", header + "\n" + line, 1)
+    else:
+        text += f"\n{header}\n{line}"
+    path.write_text(text)

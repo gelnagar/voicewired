@@ -137,6 +137,9 @@ class SoundsFirst(LlamaServer):
         self.recogniser = phonemes.PhonemeModel(phoneme_model or phonemes.MODEL)
         self.lexicon, self.show_sounds = None, show_sounds
         self.literal = False             # set by the command line for --literal
+        self.language_key = None         # set by the command line: "python", "javascript", ...
+        self.vocabulary = {}             # extra pronunciations per language (voicewired learn)
+        self._nets, self._prons = {}, None
 
     def start(self, **kw):
         super().start(**kw)
@@ -154,8 +157,22 @@ class SoundsFirst(LlamaServer):
             samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
         if self.lexicon is None:
             self.lexicon = self._lexicon_module.load()
+        self.lexicon.language_net = self.language_net()
         heard = self.recogniser.phonemes(samples)
         return self.lexicon.decode(heard), self._phonemes.respell(heard).replace("-", "")
+
+    def language_net(self):
+        """The hand-wired network for the chosen language (built once, weights computed)."""
+        key = (self.language_key, self.literal)
+        if key[0] is None:
+            return None
+        if key not in self._nets:
+            from . import langnet
+            if self._prons is None:
+                self._prons = self._lexicon_module.pronunciations()
+            self._nets[key] = langnet.build(key[0], lambda w: self._prons.get(w, []), self.literal,
+                                            self.vocabulary.get(key[0]))
+        return self._nets[key]
 
     def cleanup_prompt(self, tokens, language, instructions):
         if self.literal:
@@ -171,8 +188,45 @@ class SoundsFirst(LlamaServer):
             return ""
         self.start()
         text = self.cleanup_prompt(tokens, language, instructions)
-        return self.post({"messages": [{"role": "user", "content": text}],
+        code = self.post({"messages": [{"role": "user", "content": text}],
                           "temperature": 0, "max_tokens": self.max_tokens})
+        if self.literal:
+            # The cleanup may tidy names and spacing but must not touch the dictated symbols.
+            lex = self._lexicon_module
+            dictated = lex.format_literal(lex.symbolize(tokens))
+            from .prompts import clean_code
+            if lex.symbols_of(clean_code(code)) != lex.symbols_of(dictated):
+                if self.show_sounds:
+                    print("  cleanup changed the symbols; using the dictated line as heard", file=sys.stderr)
+                return dictated
+        return code
+
+    def learn(self, token, language):
+        """Ask the Mistral model how a name is said aloud, as ordinary words and letters.
+
+        Returns e.g. "say: mat plot lib". Every word is checked against the pronunciation
+        dictionary, so a made-up answer is refused instead of saved.
+        """
+        self.start()
+        ask = (f"How does a {language} programmer say the name '{token}' out loud? Break it into "
+               "ordinary English words and single capital letters. Answer with those words only.\n"
+               "numpy -> num pie\nDataFrame -> data frame\nkwargs -> K W args\nstrftime -> S T R F time\n"
+               f"{token} ->")
+        reply = self.post({"messages": [{"role": "user", "content": ask}],
+                           "temperature": 0, "max_tokens": 30})
+        import difflib
+        line = reply.strip().splitlines()[0] if reply.strip() else ""
+        for junk in ("->", "`", "'", '"', "*"):
+            line = line.replace(junk, " ")
+        words = [w for w in line.split() if w.lower() != token.lower()]
+        if self._prons is None:
+            self._prons = self._lexicon_module.pronunciations()
+        known = lambda w: (len(w) == 1 and w.isalpha()) or w.lower() in self._prons
+        covers = difflib.SequenceMatcher(None, "".join(words).lower(), token.lower()).ratio() >= 0.7
+        if not words or len(words) > 8 or not all(known(w) for w in words) or not covers:
+            raise RuntimeError(f"the model's answer was not usable: {reply.strip()!r}. "
+                               'Give the words yourself with --say "..."')
+        return "say: " + " ".join(w.upper() if len(w) == 1 else w.lower() for w in words)
 
 
 class PythonNet:

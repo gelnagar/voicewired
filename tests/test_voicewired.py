@@ -338,6 +338,64 @@ def test_sounds_backend_sends_text_not_audio_to_the_cleanup_model(fake_server):
         b.recogniser, b.lexicon, b.show_sounds, b.literal = _FakeRecogniser(), _small_lexicon(), False, literal
         name, text = prompts.instructions(cfg, "python", literal)
         out = b.speech_to_code(audio.wav_bytes(_tone(0.5, 5000)), name, text)
-        assert prompts.clean_code(out) == "const x = 1;"
+        # the fake model answers "const x = 1;", which changes the dictated symbols:
+        # in literal mode that answer is refused and the dictated line is used as heard
+        assert prompts.clean_code(out) == ("print()" if literal else "const x = 1;")
         content = _Fake.seen[-1]["messages"][0]["content"]
         assert isinstance(content, str) and expect in content     # text only: no audio part
+
+
+# ---- language network ---------------------------------------------------
+from voicewired import langnet
+
+_PRONS = {"print": [["P", "R", "IH", "N", "T"]], "open": [["OW", "P", "AH", "N"]],
+          "data": [["D", "EY", "T", "AH"]], "frame": [["F", "R", "EY", "M"]],
+          "mat": [["M", "AE", "T"]], "plot": [["P", "L", "AA", "T"]], "lib": [["L", "IH", "B"]]}
+_lookup = lambda w: _PRONS.get(w, [])
+
+
+def test_unit_weights_are_computed_from_the_pronunciation_and_match_the_circuit():
+    pron = "P ER EH N".split()
+    w, bias = langnet.unit_weights(pron)
+    circuit, out, names = langnet.as_circuit(pron)
+    for heard in ("P ER EH N", "P ER IH N", "B ER EH N", "K AA M AH", "P ER EH N Z", "P ER EH"):
+        x = langnet.encode(heard.split())
+        matrix = max(0.0, float(w @ x + bias))
+        wired = float(circuit.run(out, **dict(zip(names, x))))
+        assert abs(matrix - wired) < 1e-5
+    fires = lambda heard: float(w @ langnet.encode(heard.split()) + bias) > 0
+    assert fires("P ER EH N") and fires("P ER IH N")         # exact, and one near miss
+    assert not fires("K AA M AH") and not fires("P ER EH N Z") and not fires("P ER EH")
+
+
+def test_each_language_gets_its_own_network_and_literal_adds_the_keyboard():
+    py = langnet.build("python", _lookup)
+    js = langnet.build("javascript", _lookup)
+    assert "elif" in py.tokens and "elif" not in js.tokens
+    assert "const" in js.tokens and "const" not in py.tokens
+    assert "(" not in py.tokens
+    lit = langnet.build("python", _lookup, literal=True)
+    assert {"(", "_", ";", "="} <= set(lit.tokens)
+    heard = "D EH F OW P AH N P ER R IH N".split()            # "def open paren", paren misheard
+    assert ("def" in [t for _, t, _ in lit.candidates(heard, 0)]
+            and "(" in [t for _, t, _ in lit.candidates(heard, 3)])
+    assert "DataFrame" in [t for _, t, _ in py.candidates("D EY T AH F R EY M".split(), 0)]
+
+
+def test_learned_names_join_the_network_and_symbols_are_guarded():
+    net = langnet.build("python", _lookup, extra={"matplotlib": "say: mat plot lib", "sk": "EH S K EY"})
+    assert "matplotlib" in [t for _, t, _ in net.candidates("M AE T P L AA T L IH B".split(), 0)]
+    assert "sk" in net.tokens
+    assert lexicon.format_literal(["~sorblat", "=", "~flimp", ".", "~kwahzul", "(", ")"]) == "sorblat = flimp.kwahzul()"
+    assert lexicon.format_literal('print ( " hello , world " )'.split()) == 'print("hello, world")'
+    assert lexicon.symbols_of("a = f.g()") != lexicon.symbols_of("a = f_g()")
+
+
+def test_add_pronunciation_writes_the_settings_file(tmp_path):
+    path = tmp_path / "config.toml"
+    config.add_pronunciation("python", "sklearn", "say: S K learn", path)
+    config.add_pronunciation("python", "matplotlib", "say: mat plot lib", path)
+    assert config.load(path)["vocabulary"]["python"] == {"sklearn": "say: S K learn",
+                                                         "matplotlib": "say: mat plot lib"}
+    with pytest.raises(ValueError):
+        config.add_pronunciation("python", "sklearn", "say: x", path)

@@ -71,6 +71,8 @@ def symbolize(tokens):
     """
     out, i = [], 0
     tokens = [t for t in tokens if t != PAUSE]
+    visible = {"\n": "\n", "\t": "\\t", " ": "\\s"}     # keep whitespace keys visible in the line
+    tokens = [visible.get(t, t) if t != "\n" else "\n" for t in tokens]
     while i < len(tokens):
         pair = tuple(tokens[i:i + 2])
         if pair in SYMBOLS:
@@ -80,7 +82,7 @@ def symbolize(tokens):
             out.append(SYMBOLS[(tokens[i],)])
             i += 1
         elif (tokens[i] in ("to", "too", "for") and out and i + 1 < len(tokens)
-              and out[-1] in ",([=" and (tokens[i + 1],) in SYMBOLS):
+              and out[-1] in ",([=" and ((tokens[i + 1],) in SYMBOLS or tokens[i + 1] in ",)];")):
             out.append("2" if tokens[i] != "for" else "4")      # a number said between symbols
             i += 1
         elif tokens[i] in NUMBERS:
@@ -102,6 +104,32 @@ LETTERS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", [
     "EY", "B IY", "S IY", "D IY", "IY", "EH F", "JH IY", "EY CH", "AY", "JH EY", "K EY",
     "EH L", "EH M", "EH N", "OW", "P IY", "K Y UW", "AA R", "EH S", "T IY", "Y UW", "V IY",
     "D AH B AH L Y UW", "EH K S", "W AY", "Z IY"]))
+
+
+def format_literal(tokens):
+    """Dictated tokens -> code by fixed spacing rules, with no language model.
+
+    Used when the cleanup model changes symbols it was told to leave alone.
+    """
+    text = " ".join(t[1:] if t.startswith("~") else t for t in tokens)
+    text = text.replace("\\t", "\t").replace("\\s", " ")
+    for tight in ".", "_":
+        text = text.replace(f" {tight} ", tight).replace(f" {tight}", tight).replace(f"{tight} ", tight)
+    for opener in "(", "[":
+        text = text.replace(f" {opener} ", opener).replace(f"{opener} ", opener).replace(f" {opener}", opener)
+    for closer in ")", "]", ",", ";", ":":
+        text = text.replace(f" {closer}", closer)
+    out, inside = [], False                      # trim the spaces just inside quotes
+    for part in text.split('"'):
+        out.append(part.strip() if inside else part)
+        inside = not inside
+    text = '"'.join(out)
+    return "\n".join(line.strip() for line in text.split("\n"))
+
+
+def symbols_of(text):
+    """The punctuation in a piece of code, in order (quotes of either kind count the same)."""
+    return [("'" if c in "'\"`" else c) for c in text if not c.isalnum() and not c.isspace()]
 
 
 def to_arpabet(phonemes):
@@ -141,6 +169,7 @@ class Lexicon:
             best = node.get("", (None, 1e9, 0))
             if cost < best[1]:
                 node[""] = (word, cost, len(phones))
+        self.language_net = None      # set to a langnet.LanguageNet to listen for one language
 
     def matches(self, phones, start):
         """Words whose pronunciation fits phones[start:...]. Yields (end, word, cost)."""
@@ -179,7 +208,10 @@ class Lexicon:
                 continue
             if best[i] + UNKNOWN_COST < best[i + 1]:
                 best[i + 1], back[i + 1] = best[i] + UNKNOWN_COST, (i, None)
-            for j, word, cost in self.matches(phones, i):
+            heard = self.matches(phones, i)
+            if self.language_net is not None:
+                heard = heard + self.language_net.candidates(phones, i)
+            for j, word, cost in heard:
                 if best[i] + cost < best[j]:
                     best[j], back[j] = best[i] + cost, (i, word)
         spans, j = [], n
@@ -192,6 +224,7 @@ class Lexicon:
     def decode(self, phonemes):
         """wav2vec2 phonemes -> list of tokens: words, ~sound-spellings, and '/'."""
         tokens, group = [], []
+        protected = set(CODE_WORDS) | set(self.language_net.tokens if self.language_net else ())
 
         def flush():
             if not group:
@@ -199,7 +232,7 @@ class Lexicon:
             phones = [p for p, _ in group]
             items = [{"word": w, "phones": phones[i:j], "src": [s for _, s in group[i:j]]}
                      for i, j, w in self.decode_group(phones)]
-            for item in _tidy_unknowns(items):
+            for item in _tidy_unknowns(items, protected):
                 if item["word"] is None:
                     sounds = respell([phonemes[k] for k in dict.fromkeys(item["src"])])
                     tokens.append("~" + sounds.replace("-", ""))
@@ -224,7 +257,7 @@ def _join(a, b):
     return {"word": None, "phones": a["phones"] + b["phones"], "src": a["src"] + b["src"]}
 
 
-def _tidy_unknowns(items):
+def _tidy_unknowns(items, protected=frozenset(CODE_WORDS)):
     """Glue stray sounds into whole names.
 
     A leftover with no vowel cannot be a word on its own, so it joins the word
@@ -241,7 +274,7 @@ def _tidy_unknowns(items):
     while i < len(items):
         item = items[i]
         lone = item["word"] is None and not VOWELS & set(item["phones"])
-        if lone and i + 1 < len(items) and items[i + 1]["word"] not in CODE_WORDS:
+        if lone and i + 1 < len(items) and items[i + 1]["word"] not in protected:
             item = _join(item, items[i + 1])
             i += 1
         elif lone and out:
@@ -260,6 +293,15 @@ def _cmudict_path():
         cache.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(CMUDICT_URL, path)
     return path
+
+
+def pronunciations():
+    """word -> list of pronunciations, for the whole dictionary."""
+    out = {}
+    for line in open(_cmudict_path(), encoding="utf-8"):
+        head, *phones = line.split("#")[0].split()
+        out.setdefault(head.split("(")[0], []).append([p.rstrip("012") for p in phones])
+    return out
 
 
 def load(max_words=40000):

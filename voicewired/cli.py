@@ -103,6 +103,8 @@ def cmd_add(args, cfg):
 def _backend(args, cfg):
     backend = backends.make(cfg, args.backend, hardware.profile(hardware.detect()))
     backend.literal = args.literal or cfg["literal"]
+    backend.language_key = args.language or cfg["language"]
+    backend.vocabulary = cfg.get("vocabulary", {})
     return backend
 
 
@@ -112,6 +114,21 @@ def cmd_file(args, cfg):
     try:
         wav = audio.wav_bytes(audio.read_wav(args.path))
         emit(prompts.clean_code(backend.speech_to_code(wav, name, text)), args)
+    finally:
+        backend.close()
+
+
+def cmd_learn(args, cfg):
+    """Ask Mistral how a name is said, and add it to the chosen language's network."""
+    language = args.language or cfg["language"]
+    args.backend, args.literal = args.backend or "sounds", False
+    backend = _backend(args, cfg)
+    if not hasattr(backend, "learn"):
+        raise ValueError("learning needs the sounds backend")
+    try:
+        said = ("say: " + args.say) if args.say else backend.learn(args.token, language)
+        config.add_pronunciation(language, args.token, said)
+        print(f"{args.token}: {said[5:]}   (added to the {language} network)")
     finally:
         backend.close()
 
@@ -183,6 +200,11 @@ def main(argv=None):
     add = sub.add_parser("add", help="add your own network from a .py file")
     add.add_argument("name")
     add.add_argument("path")
+    learn = sub.add_parser("learn", help="teach a language's network a new name (asks Mistral how it is said)")
+    learn.add_argument("token")
+    learn.add_argument("--language", "-l")
+    learn.add_argument("--backend", "-b")
+    learn.add_argument("--say", help='how it is said, in words and letters, e.g. "S K learn"')
     for name, text in (("listen", "listen to the microphone and write code as you talk"),
                        ("file", "write code from a recorded WAV file")):
         s = sub.add_parser(name, help=text)
@@ -207,7 +229,7 @@ def main(argv=None):
         cfg = config.load()
         if args.command == "listen" and (args.update or cfg["auto_update"]):
             pull_then_restart(sys.argv[1:] if argv is None else argv)
-        {"update": cmd_update, "doctor": cmd_doctor, "backends": cmd_backends, "add": cmd_add,
+        {"learn": cmd_learn, "update": cmd_update, "doctor": cmd_doctor, "backends": cmd_backends, "add": cmd_add,
          "file": cmd_file, "listen": cmd_listen}[args.command](args, cfg)
     except (ValueError, RuntimeError, OSError) as e:
         sys.exit(f"voicewired: {e}")

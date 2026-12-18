@@ -19,7 +19,7 @@ Checked on a Linux test machine with no GPU:
 
 - A spoken clip ("I want a function called add that takes two numbers...")
   went through the voice gate and Voxtral and came back as correct JavaScript.
-- `pytest` passes (20 tests), including the hold and double-tap logic.
+- `pytest` passes (24 tests), including the hold and double-tap logic.
 
 Not yet checked: a live microphone, the real hotkey and paste, and a real
 laptop. The test machine had no
@@ -88,6 +88,7 @@ Monitoring (to see the hotkey) and Accessibility (to paste).
 | `voicewired update` | Pull the latest code from GitHub (reinstalls if dependencies changed) |
 | `voicewired listen -u` | Pull first, then start listening |
 | `voicewired listen --literal` | Write exactly the symbols I name ("open paren", "dot", "comma"), do not interpret |
+| `voicewired learn NAME --say "..."` | Teach a language's network a new name |
 | `voicewired file clip.wav` | Write code from a recorded WAV file |
 | `voicewired backends` | List the networks and languages available |
 | `voicewired add NAME FILE.py` | Add your own neural network |
@@ -179,7 +180,8 @@ listens to loudness and decides when you started and stopped talking.
 | `voicewired/hardware.py` | Reads the chip and memory, picks cool settings |
 | `voicewired/backends.py` | The pluggable networks, including the sounds-first chain |
 | `voicewired/phonemes.py` | Sounds-first stage 1: wav2vec2 speech to phonemes |
-| `voicewired/lexicon.py` | Sounds-first stage 2: phonemes to words and symbols by pronunciation |
+| `voicewired/langnet.py` | Sounds-first stage 2: the hand-wired network for each language |
+| `voicewired/lexicon.py` | Sounds-first stage 2b: ordinary words by pronunciation, and the search that lines everything up |
 | `voicewired/prompts.py` | The instruction sent with the audio, per language |
 | `voicewired/config.py` | Defaults and the settings file |
 | `voicewired/cli.py` | The commands |
@@ -197,21 +199,43 @@ python -m pytest -q
 ## Sounds first
 
 A second backend that goes by pronunciation before any language model is
-involved. Three stages, one after another:
+involved. The sounds pass through a hand-wired neural network for the language
+you chose, and a Mistral model cleans up what that network heard.
 
 ```
-microphone ─► wav2vec2 ─► phonemes ─► sound matching ─► Mistral cleanup ─► code
-              (hears)     (sounds)    (words by sound)  (chosen language)
+microphone ─► wav2vec2 ─► phonemes ─► language network ─► Mistral cleanup ─► code
+              (hears)     (sounds)    (hand-wired, per     (tidies names
+                                       language)            and spacing)
 ```
 
 | Stage | What it does | What it knows |
 |---|---|---|
 | 1. wav2vec2 | Writes down the speech sounds (phonemes) | Sounds only. No words, no code. |
-| 2. Sound matching | Cuts the phonemes into the words whose pronunciation fits, and turns spoken symbol names into characters | A pronunciation dictionary. No language model. |
-| 3. Mistral cleanup | Tidies the result into code in the language you chose | The same Mistral model file as the default backend, used as text only |
+| 2. Language network | Hears the chosen language's keywords, names and, in literal mode, every key on the keyboard | Weights computed from pronunciations. No training. |
+| 2b. Dictionary | Fits ordinary English words to whatever the network did not claim | A pronunciation dictionary. No language model. |
+| 3. Mistral cleanup | Tidies the result into code | The same Mistral model file as the default backend, used as text only |
 
-Anything that fits no pronunciation is kept as its sound, so a made-up name
-like "zorblat" comes through as `zorblat`.
+### The language network
+
+Each language has its own network, built with the `Circuit` code from
+[Handwired-Python-neural-network](https://github.com/gelnagar/Handwired-Python-neural-network).
+One unit listens for one pronunciation. The weight from "slot 3 holds the sound
+EH" to the unit for `paren` is 1 if EH belongs there, 0.6 for a near miss, 0
+otherwise. Nothing is trained; choosing `-l python` loads Python's weights and
+`-l javascript` loads JavaScript's.
+
+| Network | Units | Weights |
+|---|---|---|
+| Python | 94 | 4,761 |
+| Python, literal (adds the keyboard) | 223 | 12,154 |
+| JavaScript | 78 | 4,213 |
+| JavaScript, literal | 207 | 11,606 |
+
+In literal mode the network writes the characters itself, so "open paren"
+arrives at the cleanup step already as `(`. If the cleanup model then changes
+any dictated symbol, its answer is thrown away and the dictated line is used as
+heard. Anything that fits no pronunciation is kept as its sound, so a made-up
+name like "zorblat" comes through as `sorblat`.
 
 ```bash
 pip install -e ".[phoneme]"
@@ -225,7 +249,7 @@ It prints what it heard at each stage:
 
 ```
   sounds: print / ohpuhnperren / kwoht / huhlohkahmuhwerld / kwoht / klohzperren
-  words:  print / open paren / quote / hello comma world / quote / close paren
+  words:  print / ( / " / hello , world / " / )
 print("hello, world")
 ```
 
@@ -233,17 +257,31 @@ The first run downloads the wav2vec2 model (1.3 GB) and a pronunciation
 dictionary (3.5 MB). Set `backend = "sounds"` in the settings to make it the
 default.
 
-Tested on seven synthesized clips through the real models:
+### Teaching it a new name
+
+```bash
+voicewired learn matplotlib -l python --say "mat plot lib"
+```
+
+That adds a unit for `matplotlib` to the Python network, with weights computed
+from how those words are pronounced. Leave out `--say` and the Mistral model is
+asked how the name is said. In testing the small Mistral model was poor at
+this: of four names it got none right, and every answer was refused by the
+built-in check. So for now, give the words yourself.
+
+### Test results
+
+Seven synthesized clips through the real models:
 
 | Result | Clips |
 |---|---|
-| Correct (4) | the plain-language `add` function, `df = pd.DataFrame()`, `print("hello, world")`, `const items = [1, 2, 3];` |
-| Partly right (3) | a two-line pandas clip (first line right, second garbled), and two clips of made-up names (names heard correctly, but the cleanup changed the punctuation) |
+| Correct (5) | the plain-language `add` function, `df = pd.DataFrame()`, `print("hello, world")`, `const items = [1, 2, 3];`, and made-up names `sorblat = flimp.kwahzul()` |
+| Partly right (2) | a two-line pandas clip (first line right, second garbled), and a JavaScript clip of made-up names (symbols right, names split into fragments) |
 
-Stages 1 and 2 are fast (under 5 seconds on a CPU) and mostly accurate. The
-weak point is stage 3: the 3B Mistral model sometimes rewrites what it was
-given. You can point the cleanup at a larger Mistral model with `model =` under
-`[backends.sounds]`; that is untested.
+Stages 1 and 2 take under 5 seconds on a CPU. The weak point is still stage 3:
+the 3B Mistral model sometimes rewrites what it is given, which is what the
+symbol guard catches. You can point the cleanup at a larger Mistral model with
+`model =` under `[backends.sounds]`; that is untested.
 
 ## Literal dictation
 
