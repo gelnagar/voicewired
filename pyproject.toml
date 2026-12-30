@@ -17,3 +17,6 @@ test = ["pytest"]
 
 [tool.setuptools]
 packages = ["voicewired"]
+
+[tool.setuptools.package-data]
+voicewired = ["rules.html"]

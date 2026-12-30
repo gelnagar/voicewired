@@ -7,7 +7,8 @@ Say Python out loud and get exactly that Python, typed at your cursor.
 - **Nothing is guessed.** No language model is involved at any point. Fixed rules
   turn speech sounds into code. A sound that matches no listed pronunciation, or a
   word that does not fit where you said it, is refused and reported.
-- **Brackets, colons and indentation are added for you.**
+- **Punctuation is added for you:** parentheses, square brackets, periods, quotes,
+  colons and indentation.
 - **Runs on your own machine.** The microphone is open only while dictation is on.
 
 ```
@@ -31,29 +32,40 @@ Accessibility (to type).
 | Command | What it does |
 |---|---|
 | `python main.py` | Live on a Mac: Option+Space starts and stops |
+| `python main.py --rules` | Everything you can say, as a page in your browser, with a box to try it |
+| `python main.py --stream line` | Type by `character`, `word` (the default) or `line`. Option+Tab switches while it runs. |
 | `python main.py --update` | Pull the latest code from GitHub first, then start |
 | `python main.py --wav clip.wav` | Write the code for a recording, on any machine |
 | `python main.py --dtype float16` | Half-size numbers, for a GPU |
 
-While it runs, the terminal shows `[STATE | STACK_DEPTH | LAST_EMITTED]`, and
-what was refused, if anything.
+While it runs, the terminal shows `[STATE | STACK_DEPTH | LAST_EMITTED]`, what
+was refused, and in line mode what is waiting to be typed.
 
 ## What you can say
 
-| Say | Get |
-|---|---|
-| for … in …, def …, return … | The statement. Its colon, brackets and indentation are added for you. |
-| range …, length of … | `range(…)` with 1 to 3 values, `len(…)` with exactly one |
-| set | `s` inside a call, `set(…)` anywhere else |
-| comma, plus, minus, times, equals | `,` `+` `-` `*` `=` |
-| snake max value, camel max value | `max_value`, `maxValue` |
-| lit set, lit range | The word itself: `set`, `range` |
-| new line, dedent | End the statement; step out one level |
-| a to z, zero to ten, and about 40 names | Listed in `COMMANDS`, `NUMBERS` and `WORDS` in `grammar_source.py`. Add a line to teach a word. |
+You never say parentheses, brackets, periods, quotes or colons. There is one
+closing word, **done**.
 
-One second of silence ends a statement that is complete, and is ignored in one
-that is not. A few phrases sound exactly the same and always come out one way:
-"values e" as `value z`, "for o" as "for row".
+| Say | Get | Rule |
+|---|---|---|
+| length x plus one | `len(x) + 1` | A function takes one value and closes by itself |
+| length x plus one **done** | `len(x + 1)` | "done" says where it ends instead |
+| items at zero | `items[0]` | "at" opens square brackets around the next word |
+| items at i plus one **done** | `items[i + 1]` | More than one word: end with "done" |
+| self count | `self.count` | Two names in a row get a period |
+| items append x plus one | `items.append(x + 1)` | print, range, append, insert, remove and replace run to the end of the line, or to "done" |
+| name equals string hello world **done** | `name = "hello world"` | Quotes go from "string" to "done" |
+| total equals max of a comma b | `total = max(a, b)` | "of" after a name calls it |
+| for i in range length of set | `for i in range(len(s)):` | Headers get their colon and indentation |
+| snake max value, camel max value | `max_value`, `maxValue` | |
+| lit sum | `sum` | "lit" writes the word itself |
+
+With more than one bracket open, each "done" goes with the latest one that has
+not had one. "new line" or one second of silence ends a statement that is
+complete, and "dedent" steps out one level.
+
+`python main.py --rules` lists every function, method, name and number. To teach
+a word, add a line to `grammar_source.py`; the page and the network follow.
 
 ## How exact is the network?
 
@@ -64,34 +76,59 @@ state after every step, with no rounding.
 
 ## How well does it hear?
 
-Measured on synthesized speech, streamed through the real phoneme model:
+This is the weak point. Measured on synthesized speech, streamed through the
+real phoneme model the way the live app does it, with sentences and pronunciations
+the rules had not been adjusted for:
 
 | Test | Exactly right |
 |---|---|
-| "for i in range length of set", 5 voices | 5 of 5 |
-| 16 other sentences, 5 voices | 51 of 80 (12 of 16 for the best voices, 6 of 16 for the worst) |
+| 20 new sentences, 7 voices | 82 of 140 |
+| The best voice, the worst voice | 19 of 20, 6 of 20 |
 
-This is the weak point. The phoneme model often writes a sound slightly
-differently from the dictionary ("equals" with its first vowel dropped, "zero"
-run into the word before it), and with no language model nothing repairs that. The
-engine then refuses the word and says so: of all the clips run while testing,
-one came out wrong without an error ("j" was heard as "g"). A real voice and a
-real microphone have not been tested. To help it with your voice, add the way
-you say a word as another pronunciation in `grammar_source.py`.
+With no language model, nothing repairs a sound that was heard wrong. Nearly
+always the engine refuses the word and says so. In 4 of the 140 the code was wrong
+without an error, 3 of them because "names sort" sounds the same as "name sort".
+A real voice and a real microphone have not been tested. To help it with your
+voice, add the way you say a word as another pronunciation in `grammar_source.py`.
 
-On the 4-core test machine, with no GPU, it needs about 0.8 s of computing per
-second of speech, which only just keeps up. A Mac's GPU should be faster, but
-that is unmeasured.
+**Speed.** The phoneme model takes most of the time. On two cloud machines with no
+GPU it needed 0.5 s and 1.7 s of computing per second of speech, and the rules add
+0.3 s. Above 1 s in total, the typing falls further and further behind. On a Mac
+the phoneme model runs on the GPU, which should be faster, but that is unmeasured.
+The rules always run on the processor.
+
+## Typing by character, word or line
+
+The finished text is the same in all three. Tested on 2,800 made-up programs and
+30 synthesized recordings:
+
+| Setting | What you see | Pick it when |
+|---|---|---|
+| `word` (default) | Each word about 0.9 s after you say it. "done" may move a bracket that is already there. | Normally |
+| `character` | The same moment as `word`, one character at a time | You like to watch it type, or an app drops characters |
+| `line` | Nothing until the line ends, about 1.7 s after its last word. Nothing changes afterwards. | An editor reacts badly to the arrow keys |
 
 ## Known limits
 
+- **Set up your editor first.** Editors that add indentation or closing brackets by
+  themselves will add theirs to the ones typed. In VS Code:
+
+  ```json
+  "editor.autoIndent": "none",
+  "editor.autoClosingBrackets": "never",
+  "editor.autoClosingQuotes": "never",
+  "editor.acceptSuggestionOnEnter": "off"
+  ```
+
+- Do not click elsewhere in the middle of a line: "done" counts from where it was typing.
+- Every dictation starts at the left edge. To add to a block, dictate the block
+  again from its first line.
+- Between statements, pause for a second or say "new line". Otherwise two names
+  join up: "x equals y count" is `x = y.count`.
+- "done" can reach back 60 characters, and 7 things can be open at once.
 - A refused word leaves a gap: the words around it are still typed if they fit.
   Look at the status line, which shows what was refused.
-- Text appears about half a second to a second after you say it, because the
-  phoneme model needs to hear what follows a sound.
-- Editors that indent new lines by themselves will add their own spaces to the
-  ones typed. Turn automatic indentation off.
-- Live use on a Mac (microphone, hotkey, typing, GPU speed, float16) is written
+- Live use on a Mac (microphone, hotkeys, typing, GPU speed, float16) is written
   but has never been run on one.
 
 ## The code
@@ -101,7 +138,8 @@ that is unmeasured.
 | `voicewired/ctc_frontend.py` | Streams 60 ms chunks through wav2vec2 and returns its raw scores, 50 frames a second |
 | `voicewired/grammar_source.py` | The rules, as plain Python branches: sounds → words → code. This is the specification. |
 | `voicewired/compiler.py` | Reads the code of `grammar_source.py` and turns it into linear layers with ReLU, after [handwired](https://chenglou.me/handwired/). No training. |
-| `voicewired/macos_runtime.py` | Microphone, Option+Space, typing at the cursor, status line |
+| `voicewired/macos_runtime.py` | Microphone, hotkeys, typing by character, word or line, status line |
+| `voicewired/rules_page.py`, `rules.html` | The page of everything you can say. Its "try it" box is the writing half of `grammar_source.py`, translated to JavaScript. |
 | `voicewired/audio.py`, `hardware.py`, `update.py` | Read a WAV file; use half the fast cores; pull the latest code |
 | `main.py` | The command |
 
@@ -112,6 +150,9 @@ pip install -e ".[test]"
 ```bash
 python -m pytest -q
 ```
+
+That takes a few minutes on one core. The 500-sequence test is split in four, so
+with `pytest-xdist` installed `python -m pytest -q -n 4` is faster.
 
 ## License
 

@@ -11,7 +11,7 @@ units, in the spirit of https://chenglou.me/handwired/ :
     TABLE[x]       sum of TABLE[k] * (x == k)
 
 `MachineNet` then runs the result as a stack of plain linear layers with a ReLU
-after each, feeding the state it computes back in at the next tick.
+after each (weights that are 0 are left out, which changes nothing), feeding the state it computes back in at the next tick.
 
 Every number in the network is a whole number. The compiler works out the largest
 sum any unit can form and refuses to build a network in which one could pass 2**24,
@@ -145,6 +145,8 @@ class Network:
                 low = min(v.lo - v.bias for _, v in members)
                 high = max(v.hi - v.bias for _, v in members)
                 on = total([(1, bit) for bit, _ in members], 0, 1)
+                if high - low > 255:            # a large factor on a bit made of several units: too large a sum
+                    on = self.unit(on)
                 gate = total([(1, Sum(dict(terms), 0, low, high)), (-low, const(1)),
                               (high - low, on), (low - high, const(1))], hi=high - low)
                 parts += [(1, self.relu(gate)), (low, on)]
@@ -336,29 +338,42 @@ def to_layers(net, outputs):
     return layers
 
 
+class Layer(torch.nn.Module):
+    """relu(weight @ x + bias). Nearly every weight is 0, so only the others are stored and used:
+    weight[k] goes from unit reads[k] of the layer before to unit row[k] of this one."""
+
+    def __init__(self, weight, bias):
+        super().__init__()
+        row, reads = weight.nonzero(as_tuple=True)
+        self.register_buffer("row", row)
+        self.register_buffer("reads", reads)
+        self.weight = torch.nn.Parameter(weight[row, reads][:, None], requires_grad=False)
+        self.bias = torch.nn.Parameter(bias[:, None], requires_grad=False)
+
+    def forward(self, x):
+        y = self.bias.expand(-1, x.shape[1]).clone()
+        return y.index_add_(0, self.row, x.index_select(0, self.reads) * self.weight).relu_()
+
+
 class MachineNet(torch.nn.Module):
     """The compiled machine. State and phone in, next state out; run it once per tick."""
 
     def __init__(self, layers):
         super().__init__()
-        self.layers = torch.nn.ModuleList()
-        for weight, bias in layers:
-            layer = torch.nn.Linear(weight.shape[1], weight.shape[0])
-            layer.weight, layer.bias = (torch.nn.Parameter(p, requires_grad=False) for p in (weight, bias))
-            self.layers.append(layer)
+        self.layers = torch.nn.ModuleList(Layer(weight, bias) for weight, bias in layers)
 
     def stats(self):
-        weights = sum(int((p != 0).sum()) for p in self.parameters())
-        return (f"{len(self.layers)} layers, {sum(l.out_features for l in self.layers)} units, "
+        weights = sum(l.weight.numel() + int((l.bias != 0).sum()) for l in self.layers)
+        return (f"{len(self.layers)} layers, {sum(len(l.bias) for l in self.layers)} units, "
                 f"{weights} weights that are not zero, 0 training")
 
     @torch.inference_mode()
     def forward(self, state, phone):
         """state: [batch, G.WIDTH], phone: [batch]. Both whole numbers held as float32."""
-        x = torch.cat([state, phone[:, None]], dim=1)
+        x = torch.cat([state, phone[:, None]], dim=1).T
         for layer in self.layers:
-            x = torch.relu(layer(x))
-        return x
+            x = layer(x)
+        return x.T
 
     def new_state(self, batch=1):
         return torch.tensor([G.new_state()] * batch, dtype=torch.float32)
@@ -415,4 +430,6 @@ class Dictation:
     @property
     def status(self):
         """(state name, how many things are open)"""
-        return G.STATES[int(self.state[0, G.STATE])], int(self.state[0, G.SP])
+        s = [int(x) for x in self.state[0]]
+        open_now = [k for k in range(1, s[G.SP] + 1) if s[G.SINCE + k] == 0]     # the others closed by themselves
+        return G.STATES[s[G.STATE]], len(open_now)

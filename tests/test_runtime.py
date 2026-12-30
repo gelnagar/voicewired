@@ -41,16 +41,16 @@ def test_a_session_types_the_benchmark_and_reports_its_state(net):
     s = macos_runtime.Session(FakeFrontend(), compiler.Dictation(VOCAB, net), typed.append, lines.append)
     s.start()
     assert lines[-1] == "[STATE_STATEMENT | 0 | '']"
-    s.hear(spoken("f ɔːɹ aɪ ɪ n ɹ eɪ n dʒ"))
+    s.hear(np.append(spoken("f ɔːɹ aɪ ɪ n ɹ eɪ n dʒ"), [0] * 20))          # a pause ends the word
     assert "".join(typed) == "for i in range(" and lines[-1] == "[STATE_CALL_ARG | 2 | 'range(']"
-    s.hear(spoken("k ɑː m ə"))                                          # a comma with nothing before it
+    s.hear(np.append(spoken("k ɑː m ə"), [0] * 20))                                          # a comma with nothing before it
     assert lines[-1].endswith("does not fit here") and "".join(typed) == "for i in range("
     s.hear(spoken("l ɛ ŋ θ ʌ v s ɛ t"))
     s.stop()
-    assert "".join(typed) == "for i in range(len(s)):\n  " and lines[-1].startswith("[OFF | 0 |")
+    assert "".join(typed) == "for i in range(len(s)):\n" and lines[-1].startswith("[OFF | 0 |")
     s.start()                                                           # nothing is left over
     s.stop()
-    assert "".join(typed) == "for i in range(len(s)):\n  "
+    assert "".join(typed) == "for i in range(len(s)):\n"
 
 
 def test_sound_and_hotkey_stay_in_order():
@@ -58,11 +58,129 @@ def test_sound_and_hotkey_stay_in_order():
     a, b, c = (np.full(2, v, np.float32) for v in (1, 2, 3))
     for item in (a, b, "toggle", c):
         q.put(item)
-    sound, toggle = macos_runtime._next(q)
-    assert sound.tolist() == [1, 1, 2, 2] and toggle
+    sound, pressed = macos_runtime._next(q)
+    assert sound.tolist() == [1, 1, 2, 2] and pressed == "toggle"
     assert macos_runtime._waiting(q).tolist() == [3, 3]
-    q.put("toggle")
-    assert macos_runtime._next(q)[1] and q.empty()
+    q.put("stream")
+    assert macos_runtime._next(q)[1] == "stream" and q.empty()
+    q.put(a)
+    assert macos_runtime._next(q)[1] == ""
+
+
+# length x plus 1 done  /  for i in x  /  dedent  /  y
+PIECES = ["", "len(", "x", ")", " + ", "1", G.LEFT * 4 + "\b" + G.RIGHT * 4, ")", "\n",
+          "for ", "i", " in ", "x", ":\n  ", "y", "\n  ", "\b\b", "z"]
+FINAL = "len(x + 1)\nfor i in x:\n  y\nz"
+
+
+def test_code_is_typed_by_character_word_or_line():
+    def go(stream, switch_at=()):
+        out = []
+        t = macos_runtime.Typist(out.append, stream)
+        for i, piece in enumerate(PIECES):
+            if i in switch_at:
+                t.switch()
+            t.write(piece)
+        t.flush()
+        assert G.typed("".join(out)) == FINAL
+        return out
+    assert all(len(keys) <= 1 for keys in go("character"))
+    assert go("word")[:12] == PIECES[1:13]
+    assert go("word")[12:] == [":\n", "  y", "\n", "z"]                       # indentation waits, so nothing is deleted
+    assert go("line") == ["len(x + 1)\n", "for i in x:\n", "  y\n", "z"]        # nothing to take back
+    for stream in macos_runtime.STREAMS:                                       # switching loses nothing
+        for i in range(len(PIECES)):
+            go(stream, (i, i + 3))
+
+
+def test_a_session_by_line_waits_and_says_what_is_waiting(net):
+    typed, lines = [], []
+    s = macos_runtime.Session(FakeFrontend(), compiler.Dictation(VOCAB, net), typed.append, lines.append, "line")
+    s.start()
+    s.hear(np.append(spoken("f ɔːɹ aɪ ɪ n ɹ eɪ n dʒ"), [0] * 20))
+    assert typed == [] and lines[-1].endswith("waiting: for i in range(")
+    s.hear(spoken("l ɛ ŋ θ ʌ v s ɛ t"))
+    s.stop()
+    assert typed == ["for i in range(len(s)):\n"] and "waiting" not in lines[-1]
+    s.switch_stream()
+    assert s.typist.stream == "character" and lines[-1].endswith("typing by character")
+
+
+def test_a_dictation_leaves_no_indentation_for_the_next_one():
+    for stream in macos_runtime.STREAMS:
+        out = []
+        t = macos_runtime.Typist(out.append, stream)
+        for piece in ("for ", "i", " in ", "x", ":\n  ", "print(", "i", ")", "\n  "):
+            t.write(piece)
+        t.flush()
+        t.reset()
+        t.write("y")
+        t.flush()
+        assert "".join(out) == "for i in x:\n  print(i)\ny"
+
+
+def test_an_unfinished_statement_keeps_its_own_line(net):
+    for stream in macos_runtime.STREAMS:
+        out = []
+        s = macos_runtime.Session(FakeFrontend(), compiler.Dictation(VOCAB, net), out.append, stream=stream)
+        for sounds in ("f ɔːɹ aɪ", "ɹ ɪ t ɜː n aɪ"):
+            s.start()
+            s.hear(spoken(sounds))
+            s.stop()
+        assert "".join(out) == "for i\nreturn i\n"
+
+
+def test_line_mode_holds_a_new_line_after_switching():
+    out = []
+    t = macos_runtime.Typist(out.append, "word")
+    for piece in ("x", "\n"):
+        t.write(piece)
+    t.switch()                                                                 # nothing of the next line is typed yet
+    for piece in ("len(", "x", ")", " + ", "1", G.LEFT * 4 + "\b" + G.RIGHT * 4, ")", "\n"):
+        t.write(piece)
+    assert out == ["x", "\n", "len(x + 1)\n"]
+
+
+def test_what_was_refused_stays_in_view(net):
+    lines = []
+    s = macos_runtime.Session(FakeFrontend(), compiler.Dictation(VOCAB, net), lambda text: None, lines.append)
+    s.start()
+    s.hear(np.append(spoken("k ɑː m ə"), [0] * 20))
+    s.hear(np.zeros(3))
+    assert lines[-1].endswith("does not fit here")
+    s.hear(np.append(spoken("aɪ"), [0] * 20))
+    assert "fit" not in lines[-1]
+
+
+def test_the_status_stays_on_one_row(monkeypatch, capsys):
+    monkeypatch.setattr(macos_runtime.shutil, "get_terminal_size", lambda: types.SimpleNamespace(columns=40))
+    macos_runtime.show_status("a" * 30 + "b" * 30)
+    shown = capsys.readouterr().err.removeprefix("\r\x1b[K")
+    assert len(shown) == 39 and shown[0] == "a" and shown[-1] == "b" and "…" in shown
+
+
+def test_a_key_that_fails_does_not_end_the_typing(capsys):
+    out = []
+
+    def type_text(text):
+        if text == "b":
+            raise OSError("no")
+        out.append(text)
+    keys = macos_runtime.Paced(type_text, seconds=0)
+    for c in "abc":
+        keys(c)
+    keys.finish()
+    assert out == ["a", "c"] and "could not type 'b'" in capsys.readouterr().err
+
+
+def test_paced_typing_keeps_the_order_and_finishes():
+    out = []
+    keys = macos_runtime.Paced(out.append, seconds=0.001)
+    for c in "len(x)":
+        keys(c)
+    keys(" + 1")
+    keys.finish()
+    assert out == [*"len(x)", " + 1"]
 
 
 def fake_quartz(posted):
@@ -82,14 +200,20 @@ def test_typing_uses_return_and_delete_keys_and_ignores_held_modifiers(monkeypat
     macos_runtime.type_at_cursor("):\n  ")
     macos_runtime.type_at_cursor("\b\b")
     down = [e.get("text") or e["code"] for e in posted if e["down"]]
-    assert down == ["):", macos_runtime.RETURN, "  ", macos_runtime.DELETE, macos_runtime.DELETE]
+    assert down == ["):", 36, "  ", 51, 51]                             # Return and Delete keys
+    macos_runtime.type_at_cursor(G.LEFT + "\b" + G.RIGHT + ")")
+    down = [e.get("text") or e["code"] for e in posted if e["down"]]
+    assert down[5:] == [123, 51, 124, ")"]                              # the arrow keys
+    macos_runtime.type_at_cursor("for i in range(len(s)):\n")
+    down = [e.get("text") or e["code"] for e in posted if e["down"]]
+    assert down[9:] == ["for i in range(len(s", ")):", 36]              # a Mac drops what comes after 20 characters
     assert len(posted) == 2 * len(down) and all(e["flags"] == 0 for e in posted)
 
 
 def test_only_the_hotkey_is_swallowed(monkeypatch):
     monkeypatch.setitem(sys.modules, "Quartz", fake_quartz([]))
     key = lambda code, flags: macos_runtime.swallow_hotkey(10, {"code": code, "flags": flags})
-    assert key(49, 1) is None                                           # Option+Space
+    assert key(49, 1) is None and key(48, 1) is None                    # Option+Space, Option+Tab
     assert key(49, 0) and key(49, 1 | 2) and key(0, 1)                  # Space, Cmd+Option+Space, Option+A
 
 
