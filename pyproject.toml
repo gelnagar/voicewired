@@ -4,17 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voicewired"
-version = "0.1.0"
-description = "Speak in plain language, get code. Local Voxtral, no transcript step."
+version = "0.2.0"
+description = "Say Python, get exactly that Python. Runs locally, with no language model."
 requires-python = ">=3.11"
-dependencies = ["numpy", "sounddevice", "pynput"]
+dependencies = [
+    "numpy", "torch", "transformers", "sounddevice", "pynput",
+    "pyobjc-framework-Quartz; sys_platform == 'darwin'",
+]
 
 [project.optional-dependencies]
-test = ["pytest", "torch", "transformers"]
-phoneme = ["torch", "transformers", "wordfreq"]
-
-[project.scripts]
-voicewired = "voicewired.cli:main"
+test = ["pytest"]
 
 [tool.setuptools]
 packages = ["voicewired"]

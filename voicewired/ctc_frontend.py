@@ -14,8 +14,7 @@ import json
 
 import numpy as np
 
-from .phonemes import MODEL
-
+MODEL = "facebook/wav2vec2-lv-60-espeak-cv-ft"
 RATE = 16_000
 CHUNK = 960                   # 60 ms, what the microphone sends
 STRIDE = 320                  # samples per output frame (20 ms)
@@ -58,7 +57,7 @@ class CTCFrontend:
             from transformers import Wav2Vec2ForCTC
         except ImportError as e:
             raise RuntimeError(f"the acoustic model needs extra libraries ({e}). "
-                               'Run: pip install -e ".[phoneme]"') from None
+                               'Run: pip install -e .') from None
         if dtype not in ("float16", "float32"):
             raise ValueError("dtype must be float16 or float32")
         if device is None:

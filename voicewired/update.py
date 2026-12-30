@@ -1,4 +1,4 @@
-"""`voicewired update`: pull the latest code from GitHub into this checkout."""
+"""`python main.py --update`: pull the latest code from GitHub into this checkout."""
 import subprocess
 import sys
 from pathlib import Path
