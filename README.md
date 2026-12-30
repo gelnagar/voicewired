@@ -19,7 +19,7 @@ Checked on a Linux test machine with no GPU:
 
 - A spoken clip ("I want a function called add that takes two numbers...")
   went through the voice gate and Voxtral and came back as correct JavaScript.
-- `pytest` passes (24 tests), including the hold and double-tap logic.
+- `pytest` passes (360 tests), including the hold and double-tap logic.
 
 Not yet checked: a live microphone, the real hotkey and paste, and a real
 laptop. The test machine had no
@@ -266,8 +266,8 @@ voicewired learn matplotlib -l python --say "mat plot lib"
 That adds a unit for `matplotlib` to the Python network, with weights computed
 from how those words are pronounced. Leave out `--say` and the Mistral model is
 asked how the name is said. In testing the small Mistral model was poor at
-this: of four names it got none right, and every answer was refused by the
-built-in check. So for now, give the words yourself.
+this: of four names it got none right. The built-in check now refuses such answers,
+though an earlier version of it let one through. So for now, give the words yourself.
 
 ### Test results
 
@@ -276,12 +276,101 @@ Seven synthesized clips through the real models:
 | Result | Clips |
 |---|---|
 | Correct (5) | the plain-language `add` function, `df = pd.DataFrame()`, `print("hello, world")`, `const items = [1, 2, 3];`, and made-up names `sorblat = flimp.kwahzul()` |
-| Partly right (2) | a two-line pandas clip (first line right, second garbled), and a JavaScript clip of made-up names (symbols right, names split into fragments) |
+| Partly right (2) | a two-line pandas clip (names in both lines garbled), and a JavaScript clip of made-up names (symbols right, names split into fragments) |
 
 Stages 1 and 2 take under 5 seconds on a CPU. The weak point is still stage 3:
 the 3B Mistral model sometimes rewrites what it is given, which is what the
 symbol guard catches. You can point the cleanup at a larger Mistral model with
 `model =` under `[backends.sounds]`; that is untested.
+
+## Exact dictation: Python with no language model
+
+A separate engine, started with `main.py`, for when nothing may be guessed. You
+say Python, and fixed rules write it. No language model is involved at any
+point: a sound that matches no listed pronunciation, or a word that does not fit
+where you said it, is refused and reported, and nothing is written for it.
+
+> "for i in range length of set" → `for i in range(len(s)):`
+
+```
+microphone ─► CTC phoneme model ─► compiled state machine ─► keystrokes
+              (frozen, raw scores)  (weights from code)
+```
+
+| File | Job |
+|---|---|
+| `voicewired/ctc_frontend.py` | Streams 60 ms chunks through wav2vec2 and returns its raw scores, 50 frames a second |
+| `voicewired/grammar_source.py` | The rules, as plain Python branches: sounds → words → code. This is the specification. |
+| `voicewired/compiler.py` | Reads the code of `grammar_source.py` and turns it into linear layers with ReLU. No training. |
+| `voicewired/macos_runtime.py` | Microphone, Option+Space, typing at the cursor, status line |
+
+```bash
+pip install -e ".[phoneme]"
+```
+
+```bash
+python main.py --wav clip.wav
+```
+
+On a Mac, `python main.py` runs it live: Option+Space starts and stops. It needs
+the same three permissions as `voicewired listen`. The terminal shows
+`[STATE | STACK_DEPTH | LAST_EMITTED]`.
+
+### What you can say
+
+| Say | Get |
+|---|---|
+| for … in …, def …, return … | The statement. Its colon, brackets and indentation are added for you. |
+| range …, length of … | `range(…)` with 1 to 3 values, `len(…)` with exactly one |
+| set | `s` inside a call, `set(…)` anywhere else |
+| comma, plus, minus, times, equals | `,` `+` `-` `*` `=` |
+| snake max value, camel max value | `max_value`, `maxValue` |
+| lit set, lit range | The word itself: `set`, `range` |
+| new line, dedent | End the statement; step out one level |
+| a to z, zero to ten, and about 40 names | Listed in `COMMANDS`, `NUMBERS` and `WORDS` in `grammar_source.py`. Add a line to teach a word. |
+
+One second of silence ends a statement that is complete, and is ignored in one
+that is not. A few phrases sound exactly the same and always come out one way:
+"values e" as `value z`, "for o" as "for row".
+
+### How exact is the network?
+
+Every value is a small whole number, and the compiler refuses to build a network
+in which any sum could pass 2²⁴, where 32-bit floats stop being exact. The tests
+run 500 made-up phoneme sequences through both versions and compare the complete
+state after every step, with no rounding.
+
+### How well does it hear?
+
+Measured on synthesized speech, streamed through the real phoneme model:
+
+| Test | Exactly right |
+|---|---|
+| "for i in range length of set", 5 voices | 5 of 5 |
+| 16 other sentences, 5 voices | 51 of 80 (12 of 16 for the best voices, 6 of 16 for the worst) |
+
+This is the weak point. The phoneme model often writes a sound slightly
+differently from the dictionary ("equals" with its first vowel dropped, "zero"
+run into the word before it), and with no language model nothing repairs that. The
+engine then refuses the word and says so: of all the clips run while testing,
+one came out wrong without an error ("j" was heard as "g"). A real voice and a
+real microphone have not been tested. To help it with your voice, add the way
+you say a word as another pronunciation in `grammar_source.py`.
+
+On the 4-core test machine, with no GPU, it needs about 0.8 s of computing per
+second of speech, which only just keeps up. A Mac's GPU should be faster, but
+that is unmeasured.
+
+### Known limits
+
+- A refused word leaves a gap: the words around it are still typed if they fit.
+  Look at the status line, which shows what was refused.
+- Text appears about half a second to a second after you say it, because the
+  phoneme model needs to hear what follows a sound.
+- Editors that indent new lines by themselves will add their own spaces to the
+  ones typed. Turn automatic indentation off.
+- Live use on a Mac (microphone, hotkey, typing, GPU speed, float16) is written
+  but has never been run on one.
 
 ## Literal dictation
 

@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["numpy", "sounddevice", "pynput"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "torch", "transformers"]
 phoneme = ["torch", "transformers", "wordfreq"]
 
 [project.scripts]
