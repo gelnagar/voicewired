@@ -18,6 +18,7 @@ While nobody speaks the model does not run: those frames are blank.
 What comes out when depends only on the audio, not on how it was cut up.
 """
 import json
+import os
 import time
 
 import numpy as np
@@ -106,6 +107,8 @@ class CTCFrontend:
                                'Run: pip install -e .') from None
         if dtype not in ("float16", "float32"):
             raise ValueError("dtype must be float16 or float32")
+        # Otherwise transformers fetches the same 1.3 GB again in the background, in another file format.
+        os.environ.setdefault("DISABLE_SAFETENSORS_CONVERSION", "1")
         model = Wav2Vec2ForCTC.from_pretrained(name, dtype=getattr(torch, dtype)).to(device or hardware.device())
         with open(hf_hub_download(name, "vocab.json"), encoding="utf-8") as f:
             return cls(model, json.load(f), **times)

@@ -1,5 +1,6 @@
 """The streaming frontend, tested on a tiny untrained model with the same architecture."""
 import json
+import os
 
 import numpy as np
 import pytest
@@ -116,7 +117,9 @@ def test_dtype_setting_and_frozen_weights(model, monkeypatch, tmp_path):
     asked = {}
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda name, file: str(tmp_path / file))
     monkeypatch.setattr(Wav2Vec2ForCTC, "from_pretrained", lambda name, dtype: asked.update(dtype=dtype) or model)
+    monkeypatch.delenv("DISABLE_SAFETENSORS_CONVERSION", raising=False)
     f = CTCFrontend.from_pretrained(dtype="float16", device="cpu")
+    assert os.environ["DISABLE_SAFETENSORS_CONVERSION"] == "1"        # or the model is downloaded twice
     assert asked["dtype"] is torch.float16 and f.vocab == {"<pad>": 0, "s": 1}
     assert not any(p.requires_grad for p in f.model.parameters())
     with pytest.raises(ValueError):

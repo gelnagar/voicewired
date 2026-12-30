@@ -22,7 +22,8 @@ microphone ─► CTC phoneme model ─► compiled state machine ─► keystro
 pip install -e .
 ```
 
-The first run downloads the phoneme model (1.3 GB). On a Mac, the app you start
+The first run downloads the phoneme model (1.3 GB). With the Python libraries it
+takes about 1.8 GB of disk space, and 1.7 GB of memory while it runs. On a Mac, the app you start
 it from (Terminal, iTerm, ...) needs three permissions in System Settings →
 Privacy & Security: Microphone, Input Monitoring (to see the hotkey) and
 Accessibility (to type).
