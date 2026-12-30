@@ -85,3 +85,30 @@ def test_new_code_restarts_without_the_update_flag_and_no_network_does_not_stop_
     monkeypatch.setattr(main.update, "update", offline)
     main.pull_then_restart(["--update"])
     assert len(started) == 1 and "no network" in capsys.readouterr().err
+
+
+def test_speed_times_every_way_to_run_and_names_the_fastest(monkeypatch, capsys):
+    class Frontend:
+        vocab = {"<pad>": 0}
+
+        def __init__(self, dtype, device):
+            self.took = {("mps", "float32"): 0.2, ("mps", "float16"): 0.1, ("cpu", "float32"): 1.5}[device, dtype]
+            self.hop = 3840 if self.took < 1 else 15360
+
+        def tune(self):
+            return self.took
+
+    class Dictation:
+        def __init__(self, vocab):
+            self.net = self
+
+        def run(self, phones):
+            assert phones.shape == (1, 200)
+
+    monkeypatch.setattr(main.CTCFrontend, "from_pretrained", Frontend)
+    monkeypatch.setattr(main, "Dictation", Dictation)
+    monkeypatch.setattr(main.hardware, "device", lambda: "mps")
+    main.main(["--speed"])
+    said = capsys.readouterr().out.splitlines()
+    assert "100 ms a read, so it reads every 0.24 s" in said[1] and said[2].endswith("too slow for live use")
+    assert said[-1] == "fastest: python main.py --device mps --dtype float16"

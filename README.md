@@ -34,6 +34,7 @@ Accessibility (to type).
 | `python main.py` | Live on a Mac: Option+Space starts and stops |
 | `python main.py --rules` | Everything you can say, as a page in your browser, with a box to try it |
 | `python main.py --stream line` | Type by `character`, `word` (the default) or `line`. Option+Tab switches while it runs. |
+| `python main.py --speed` | Time this computer, and name the fastest settings |
 | `python main.py --update` | Pull the latest code from GitHub first, then start |
 | `python main.py --wav clip.wav` | Write the code for a recording, on any machine |
 | `python main.py --dtype float16` | Half-size numbers, for a GPU |
@@ -77,25 +78,40 @@ state after every step, with no rounding.
 ## How well does it hear?
 
 This is the weak point. Measured on synthesized speech, streamed through the
-real phoneme model the way the live app does it, with sentences and pronunciations
-the rules had not been adjusted for:
+real phoneme model the way the live app does it, every sentence a dictation of its own:
 
 | Test | Exactly right |
 |---|---|
-| 20 new sentences, 7 voices | 82 of 140 |
-| The best voice, the worst voice | 19 of 20, 6 of 20 |
+| 20 sentences, 7 voices | 92 of 140 |
+| The best voice, the worst voice | 19 of 20, 8 of 20 |
 
 With no language model, nothing repairs a sound that was heard wrong. Nearly
-always the engine refuses the word and says so. In 4 of the 140 the code was wrong
-without an error, 3 of them because "names sort" sounds the same as "name sort".
+always the engine refuses the word and says so. In 5 of the 140 the code was wrong
+without an error, mostly because "names sort" sounds the same as "name sort".
 A real voice and a real microphone have not been tested. To help it with your
 voice, add the way you say a word as another pronunciation in `grammar_source.py`.
 
-**Speed.** The phoneme model takes most of the time. On two cloud machines with no
-GPU it needed 0.5 s and 1.7 s of computing per second of speech, and the rules add
-0.3 s. Above 1 s in total, the typing falls further and further behind. On a Mac
-the phoneme model runs on the GPU, which should be faster, but that is unmeasured.
-The rules always run on the processor.
+## How fast is it?
+
+`python main.py --speed` times your own computer and names the fastest setting.
+
+What decides the delay, and what was tried (synthesized speech):
+
+| Part | Setting | Why |
+|---|---|---|
+| Sound kept in view | 4 s | With 2 s, 41 of 80 sentences were right instead of 57 |
+| Lookahead: sound needed after a word | 0.24 s, or 0.48 s until it has heard 2 s of you | With no earlier speech of the same voice in view, one voice fell from 12 to 9 of 20 with the short one |
+| Time between reads | 0.12, 0.24, 0.48 or 0.96 s | Shorter costs no accuracy, only computing. At the start it picks the shortest that keeps the model busy at most half of the time. |
+| Silence | The model does not run | Pauses cost nothing, and the end of a line is noticed 0.5 s sooner |
+| Rules network | Runs in NumPy, without the weights that are 0 | 0.12 s instead of 0.32 s for a second of speech |
+
+The phoneme model runs on the GPU if there is one. On a Mac that is unmeasured. A
+cloud machine with 4 cores and no GPU needs 0.9 to 1.3 s for each read, which is too
+slow for live use. The rules always run on the processor: 0.12 s for a second of speech.
+
+A smaller phoneme model (94 instead of 315 million weights) was two and a half times as
+fast, but got 33 of 80 sentences right where this one got 61. No pronunciations had
+been adjusted to it.
 
 ## Typing by character, word or line
 
@@ -104,9 +120,9 @@ The finished text is the same in all three. Tested on 2,800 made-up programs and
 
 | Setting | What you see | Pick it when |
 |---|---|---|
-| `word` (default) | Each word about 0.9 s after you say it. "done" may move a bracket that is already there. | Normally |
+| `word` (default) | Each word about half a second after you say it. "done" may move a bracket that is already there. | Normally |
 | `character` | The same moment as `word`, one character at a time | You like to watch it type, or an app drops characters |
-| `line` | Nothing until the line ends, about 1.7 s after its last word. Nothing changes afterwards. | An editor reacts badly to the arrow keys |
+| `line` | Nothing until the line ends, about 1.2 s after its last word. Nothing changes afterwards. | An editor reacts badly to the arrow keys |
 
 ## Known limits
 

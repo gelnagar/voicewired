@@ -3,19 +3,19 @@
     python main.py                    live on a Mac: Option+Space starts and stops
     python main.py --update           the same, but pull the latest code from GitHub first
     python main.py --rules            everything you can say, as a page in your browser
+    python main.py --speed            how fast this computer is, and which settings suit it
     python main.py --wav clip.wav     write the code for a recording, on any machine
 """
 import argparse
 import os
 import subprocess
 import sys
+import time
 from collections import Counter
-
-import numpy as np
 
 from voicewired import audio, hardware, macos_runtime, rules_page, update
 from voicewired.compiler import Dictation
-from voicewired.ctc_frontend import CTCFrontend
+from voicewired.ctc_frontend import RATE, CTCFrontend
 from voicewired.grammar_source import PIECES, render
 
 
@@ -30,12 +30,32 @@ def pull_then_restart(argv):
         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *(a for a in argv if a != "--update")])
 
 
+def speed(device):
+    """Time the sound model in each way this computer can run it, and the rules."""
+    import torch
+    best = {}
+    for where in dict.fromkeys([device or hardware.device(), "cpu"]):
+        for dtype in ("float32", "float16") if where != "cpu" else ("float32",):
+            frontend = CTCFrontend.from_pretrained(dtype=dtype, device=where)
+            took = frontend.tune()
+            best[took] = f"--device {where} --dtype {dtype}"
+            every = frontend.hop / RATE
+            print(f"sound model, {where:4} {dtype}: {took * 1000:5.0f} ms a read, so it reads every {every:.2f} s"
+                  + ("" if took < every else ", which is too slow for live use"), flush=True)
+    dictation, seconds = Dictation(frontend.vocab), 4
+    start = time.perf_counter()
+    dictation.net.run(torch.randint(2, 40, (1, seconds * 50)))
+    print(f"rules network:            {(time.perf_counter() - start) / seconds * 1000:5.0f} ms for a second of speech")
+    print(f"fastest: python main.py {best[min(best)]}")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                 allow_abbrev=False)
     p.add_argument("--wav", help="write the code for this 16-bit WAV file and exit")
     p.add_argument("--rules", action="store_true", help="show everything you can say, and exit")
+    p.add_argument("--speed", action="store_true", help="time this computer, and exit")
     p.add_argument("--stream", choices=macos_runtime.STREAMS, default="word",
                    help="how much is typed at a time (Option+Tab switches while it runs)")
     p.add_argument("--update", action="store_true", help="pull the latest code from GitHub first")
@@ -47,12 +67,14 @@ def main(argv=None):
     if args.rules:
         print(f"opened {rules_page.show()}")
         return
-    if not args.wav and sys.platform != "darwin":
+    if not (args.wav or args.speed) and sys.platform != "darwin":
         p.error("live dictation needs a Mac; use --wav to try a recording")
 
     import torch
     torch.set_num_threads(hardware.cool_threads())
     print("loading (the first run downloads 1.3 GB)...", file=sys.stderr)
+    if args.speed:
+        return speed(args.device)
     frontend = CTCFrontend.from_pretrained(dtype=args.dtype, device=args.device)
     dictation = Dictation(frontend.vocab)
     if args.wav:
@@ -62,7 +84,9 @@ def main(argv=None):
         for problem, times in Counter(error for _, error in results if error).items():
             print(f"refused {times}x: {problem}", file=sys.stderr)
         return
-    frontend.push(np.zeros(frontend.window, np.float32))    # the first run of the model is slow: do it now
+    took, every = frontend.tune(), frontend.hop / RATE
+    print(f"one read takes {took:.2f} s, so it reads every {every:.2f} s"
+          + ("" if took < every else ". That is too slow: the typing will fall behind"), file=sys.stderr)
     macos_runtime.run(frontend, dictation, args.stream)
 
 

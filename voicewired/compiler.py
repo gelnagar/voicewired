@@ -20,7 +20,7 @@ the source; it computes the same thing.
 """
 import ast
 import inspect
-from functools import reduce
+from functools import cached_property, reduce
 
 import numpy as np
 import torch
@@ -378,10 +378,37 @@ class MachineNet(torch.nn.Module):
     def new_state(self, batch=1):
         return torch.tensor([G.new_state()] * batch, dtype=torch.float32)
 
+    @cached_property
+    def plain(self):
+        """The same weights as NumPy arrays."""
+        return [tuple(t.numpy() for t in (l.row, l.reads, l.weight[:, 0].double(), l.bias[:, 0].double()))
+                for l in self.layers]
+
+    def step(self, state, phone):
+        """`forward` for a single state, in NumPy, which does the same sums in a third of the time."""
+        x = np.append(state, phone)
+        for row, reads, weight, bias in self.plain:
+            x = np.maximum(np.bincount(row, x[reads] * weight, len(bias)) + bias, 0)
+        return x
+
+    def run_one(self, phones, state):
+        """`run` for a single sequence. Once a tick changes nothing, repeating it would not either: skip it."""
+        state, written, still = state[0].double().numpy(), [], None
+        for phone in phones[0].tolist():
+            for _ in range(G.TICKS):
+                if phone != still:
+                    before, state = state, self.step(state, phone)
+                    still = phone if np.array_equal(state, before) else None
+                written.append((state[G.OUT], state[G.ERROR]))
+        pieces, errors = torch.tensor(written, dtype=torch.float32).reshape(-1, 2).T
+        return pieces[None], errors[None], torch.tensor(state[None], dtype=torch.float32)
+
     def run(self, phones, state=None):
         """phones: [batch, frames] -> (pieces [batch, ticks], errors [batch, ticks], state)."""
         phones = torch.as_tensor(phones, dtype=torch.float32)
         state = self.new_state(len(phones)) if state is None else state
+        if len(phones) == 1:
+            return self.run_one(phones, state)
         pieces, errors = [], []
         for frame in phones.T:
             for _ in range(G.TICKS):

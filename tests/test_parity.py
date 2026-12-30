@@ -63,6 +63,12 @@ def test_500_sequences_match_bit_for_bit(net, part):
             if piece:
                 pieces[i].append(int(piece))
 
+    # One at a time, as in live use, the network runs in NumPy instead of PyTorch. Every fifth, to save time.
+    for seq, trace in list(zip(seqs, traces))[::5]:
+        one_pieces, one_errors, last = net.run([seq])
+        assert torch.equal(one_pieces[0], trace[:, G.OUT]) and torch.equal(one_errors[0], trace[:, G.ERROR])
+        assert torch.equal(last[0], trace[-1])
+
     written = [G.render(p) for p in pieces]
     assert written == [G.render(G.run(s)[0]) for s in seqs]
 
@@ -136,10 +142,12 @@ def test_weights_are_whole_numbers_and_come_from_the_source(net, monkeypatch):
 
 def test_parity_would_notice_one_wrong_weight(net):
     broken = copy.deepcopy(net)
+    vars(broken).pop("plain", None)
     last = broken.layers[-1]
     last.weight[(last.row == G.OUT).nonzero()[0]] += 1
     seq = [frames("FOR i IN CALL_RANGE 1".split(), random.Random(1)) + [0] * G.FLUSH_FRAMES]
-    assert not torch.equal(broken.run(seq)[0], net.run(seq)[0])
+    for sequences in (seq, seq * 2):                                # in NumPy, and in PyTorch
+        assert not torch.equal(broken.run(sequences)[0], net.run(sequences)[0])
 
 
 def test_the_compiler_refuses_what_it_cannot_compile_exactly(tmp_path, monkeypatch):

@@ -1,7 +1,12 @@
-"""How many processor cores to use: half of the fast ones, so the laptop stays cool."""
+"""What to run on: the GPU if there is one, and half of the fast cores, so the laptop stays cool."""
 import os
 import subprocess
 import sys
+
+
+def device():
+    import torch
+    return "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def fast_cores():
