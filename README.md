@@ -35,6 +35,7 @@ Accessibility (to type).
 | `python main.py` | Live on a Mac: Option+Space starts and stops |
 | `python main.py --rules` | Everything you can say, as a page in your browser, with a box to try it |
 | `python main.py --stream line` | Type by `character`, `word` (the default) or `line`. Option+Tab switches while it runs. |
+| `python main.py --calibrate` | Read 33 lines aloud once, so that it learns how you say the words (about 3 minutes) |
 | `python main.py --speed` | Time this computer, and name the fastest settings |
 | `python main.py --update` | Pull the latest code from GitHub first, then start |
 | `python main.py --wav clip.wav` | Write the code for a recording, on any machine |
@@ -89,8 +90,28 @@ real phoneme model the way the live app does it, every sentence a dictation of i
 With no language model, nothing repairs a sound that was heard wrong. Nearly
 always the engine refuses the word and says so. In 5 of the 140 the code was wrong
 without an error, mostly because "names sort" sounds the same as "name sort".
-A real voice and a real microphone have not been tested. To help it with your
-voice, add the way you say a word as another pronunciation in `grammar_source.py`.
+A real voice and a real microphone have not been tested.
+
+### Calibration
+
+`python main.py --calibrate` shows 33 lines to read aloud, which contain every word
+once. Where a word was heard in another way than listed ("length" as "lengs"), that way
+becomes one more pronunciation. It is kept only if no line gets worse, if it cannot be
+taken for another word, and if it is clear which word the changed sound belongs to. The
+network is then compiled from the longer list, so it stays exact.
+
+Your voice is stored in `~/.voicewired/voice.json` as lists of sounds, not as a recording.
+Calibrating again adds to it. Delete the file to go back.
+
+The gain is small. On 20 other sentences per voice, none of which were used to build it:
+
+| Synthesized voices | Without | Calibrated |
+|---|---|---|
+| 7 American | 88 of 140 | 91 of 140 |
+| 2 British, 4 with a foreign accent | 29 of 120 | 34 of 120 |
+
+Most sounds that go wrong do so by chance ("tex" for "text", a stray "t" between words),
+not in the same way each time, and a list of pronunciations cannot catch those.
 
 ## How fast is it?
 
@@ -155,6 +176,7 @@ The finished text is the same in all three. Tested on 2,800 made-up programs and
 | `voicewired/ctc_frontend.py` | Streams 60 ms chunks through wav2vec2 and returns its raw scores, 50 frames a second |
 | `voicewired/grammar_source.py` | The rules, as plain Python branches: sounds → words → code. This is the specification. |
 | `voicewired/compiler.py` | Reads the code of `grammar_source.py` and turns it into linear layers with ReLU, after [handwired](https://chenglou.me/handwired/). No training. |
+| `voicewired/calibration.py` | Lines up what you read aloud with what it heard, and keeps your own pronunciations |
 | `voicewired/macos_runtime.py` | Microphone, hotkeys, typing by character, word or line, status line |
 | `voicewired/rules_page.py`, `rules.html` | The page of everything you can say. Its "try it" box is the writing half of `grammar_source.py`, translated to JavaScript. |
 | `voicewired/audio.py`, `hardware.py`, `update.py` | Read a WAV file; use half the fast cores; pull the latest code |

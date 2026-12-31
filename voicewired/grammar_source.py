@@ -232,13 +232,16 @@ def _can_split(codes, words):
         codes[:n] in words and _can_split(codes[n:], words) for n in range(1, len(codes)))
 
 
-def _build_spoken():
-    """Phone codes -> the token(s) they stand for."""
+def _build_spoken(voice):
+    """Phone codes -> the token(s) they stand for. voice: see `learn`."""
     words = {}
     for name, said in {**COMMANDS, **NUMBERS, **WORDS}.items():
         for codes in pronunciations(said):
             assert codes not in words, f"{name} sounds the same as {TOKENS[words[codes][0]]}"
             words[codes] = (TOKEN[name],)
+    for name, said in voice.items():
+        for sounds in said:
+            words.setdefault(tuple(PHONE[p] for p in sounds.split()), (TOKEN[name],))
     # A word that ends in an r sound often gets a second one before a vowel ("score r equals").
     for codes, tokens in list(words.items()):
         if codes[-1] in (PHONE["ɚ"], PHONE["ɔːɹ"], PHONE["ɑːɹ"]) and tokens != (TOKEN["FOR"],):
@@ -273,10 +276,7 @@ def _build_spoken():
     return spoken
 
 
-SPOKEN = _build_spoken()
-
-
-def _build_word_finder():
+def _build_word_finder(SPOKEN):
     """Longest match, worked out ahead of time so each step is one table lookup.
 
     CHILD[node][phone]  the next node, 0 if no word continues that way
@@ -304,12 +304,6 @@ def _build_word_finder():
     return (child, *columns(whole), *columns([tokens for tokens, _ in given_up]), [rest for _, rest in given_up])
 
 
-CHILD, WHOLE_FIRST, WHOLE_SECOND, FAIL_FIRST, FAIL_SECOND, FAIL_NODE = _build_word_finder()
-IS_LEAF = [int(not any(row)) for row in CHILD]
-# Two whole words that could still have become one longer word ("print i": "print is..."): no need to wait long.
-SPLITS = [int(n != 0 and WHOLE_FIRST[n] == 0 and UNKNOWN not in (FAIL_FIRST[n], FAIL_SECOND[n])
-              and WHOLE_FIRST[FAIL_NODE[n]] != 0) for n in range(len(CHILD))]
-
 # ---- timing ----------------------------------------------------------------
 FRAME_SECONDS = 0.02
 TICKS = 3                                  # ticks per acoustic frame
@@ -318,12 +312,6 @@ END_PAUSE = 50 * TICKS                     # 1.0 s of silence ends a statement t
 GIVE_UP_PAUSE = END_PAUSE - 8 * TICKS      # just before that, half-heard words are given up
 FLUSH_FRAMES = 60                          # silence that is certain to finish everything
 
-
-def _give_ups(n, phone):
-    return 0 if CHILD[n][phone] or n == 0 else 1 + _give_ups(FAIL_NODE[n], phone)
-
-
-assert max(_give_ups(n, p) for n in range(len(CHILD)) for p in range(1, len(PHONES))) < TICKS
 
 # ---- the state: a fixed-width list of whole numbers -------------------------
 QUEUE_SIZE = 8
@@ -373,7 +361,7 @@ E_UNKNOWN, E_MISFIT, E_DEPTH, E_QUEUE, E_FAR = 1, 2, 3, 4, 5
 
 LIMITS = [0] * WIDTH                       # the largest value each number can hold
 for _field, _limit in {
-        "PREV": len(PHONES) - 1, "SILENCE": END_PAUSE, "PENDING": len(PHONES) - 1, "NODE": len(CHILD) - 1,
+        "PREV": len(PHONES) - 1, "SILENCE": END_PAUSE, "PENDING": len(PHONES) - 1, "NODE": 0,
         "QUEUE": len(TOKENS) - 1, "QUEUED": QUEUE_SIZE, "STATE": len(STATES) - 1, "SP": DEPTH,
         "CUR": DEPTH, "KIND": len(KINDS) - 1, "ROOM": MAX_ROOM, "PARENT": DEPTH, "SINCE": FAR,
         "INDENT": MAX_INDENT, "NEEDS_BODY": 1, "TARGET": DEPTH + 1, "LAST": len(LASTS) - 1, "REFUSED": 1,
@@ -382,6 +370,26 @@ for _field, _limit in {
         LIMITS[OFFSET[_field] + _k] = _limit
 for _slot in (KIND, ROOM, PARENT, SINCE):
     LIMITS[_slot] = 0
+
+
+def learn(voice):
+    """Work out the word finder, with one speaker's own pronunciations added: {"CALL_LEN": ["l ɪ ŋ θ"], ...}."""
+    global SPOKEN, CHILD, WHOLE_FIRST, WHOLE_SECOND, FAIL_FIRST, FAIL_SECOND, FAIL_NODE, IS_LEAF, SPLITS
+    SPOKEN = _build_spoken(voice)
+    CHILD, WHOLE_FIRST, WHOLE_SECOND, FAIL_FIRST, FAIL_SECOND, FAIL_NODE = _build_word_finder(SPOKEN)
+    IS_LEAF = [int(not any(row)) for row in CHILD]
+    # Two whole words that could still have become one longer word ("print i": "print is..."): no need to wait long.
+    SPLITS = [int(n != 0 and WHOLE_FIRST[n] == 0 and UNKNOWN not in (FAIL_FIRST[n], FAIL_SECOND[n])
+                  and WHOLE_FIRST[FAIL_NODE[n]] != 0) for n in range(len(CHILD))]
+    LIMITS[NODE] = len(CHILD) - 1
+
+    def give_ups(n, phone):
+        return 0 if CHILD[n][phone] or n == 0 else 1 + give_ups(FAIL_NODE[n], phone)
+
+    assert max(give_ups(n, p) for n in range(len(CHILD)) for p in range(1, len(PHONES))) < TICKS
+
+
+learn({})
 
 
 def new_state(indent=0):

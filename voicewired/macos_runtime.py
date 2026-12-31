@@ -192,17 +192,31 @@ def swallow_hotkey(event_type, event):
     return event
 
 
+def microphone(events):
+    """A closed microphone that will put its sound in `events`, 60 ms at a time."""
+    import sounddevice
+    return sounddevice.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=CHUNK,
+                                   callback=lambda data, *_: events.put(data[:, 0].copy()))
+
+
+def listen_to(reading):
+    """Give a `calibration.Reading` the sound of the microphone, until every line is read or Ctrl-C."""
+    events = queue.Queue()
+    try:
+        with microphone(events):
+            while not reading.done:
+                reading.hear(events.get())
+    except KeyboardInterrupt:
+        print()
+
+
 def run(frontend, dictation, stream="word"):
     """Listen for Option+Space and Option+Tab until Ctrl-C."""
     if sys.platform != "darwin":
         raise RuntimeError("live dictation needs a Mac. To try a recording here: python main.py --wav clip.wav")
-    import sounddevice
     from pynput import keyboard
 
     events = queue.Queue()                             # microphone chunks and hotkeys, in order
-    microphone = lambda: sounddevice.InputStream(
-        samplerate=RATE, channels=1, dtype="float32", blocksize=CHUNK,
-        callback=lambda data, *_: events.put(data[:, 0].copy()))
     keys = Paced(type_at_cursor)
     session = Session(frontend, dictation, keys, show_status, stream)
     hotkey = keyboard.GlobalHotKeys({"<alt>+<space>": lambda: events.put("toggle"),
@@ -221,7 +235,7 @@ def run(frontend, dictation, stream="word"):
                 session.switch_stream()
             elif pressed and open_microphone is None:
                 session.start()
-                open_microphone = microphone()
+                open_microphone = microphone(events)
                 open_microphone.start()
             elif pressed:
                 open_microphone.stop()                 # the chunks it still delivers are queued by now

@@ -442,9 +442,13 @@ class Dictation:
     def reset(self):
         self.state = self.net.new_state()
 
+    def phones(self, logits):
+        """logits: [1, frames, vocabulary] -> phone codes [1, frames]"""
+        return self.phone_of[logits.argmax(-1).cpu()]
+
     def feed(self, logits):
         """logits: [1, frames, vocabulary] -> list of (code written, error message)."""
-        return self._step(self.phone_of[logits.argmax(-1).cpu()])
+        return self._step(self.phones(logits))
 
     def flush(self):
         """Enough silence to finish whatever can be finished."""

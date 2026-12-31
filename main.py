@@ -3,6 +3,7 @@
     python main.py                    live on a Mac: Option+Space starts and stops
     python main.py --update           the same, but pull the latest code from GitHub first
     python main.py --rules            everything you can say, as a page in your browser
+    python main.py --calibrate        read lines aloud, so that it learns how you say the words
     python main.py --speed            how fast this computer is, and which settings suit it
     python main.py --wav clip.wav     write the code for a recording, on any machine
 """
@@ -13,10 +14,10 @@ import sys
 import time
 from collections import Counter
 
-from voicewired import audio, hardware, macos_runtime, rules_page, update
+from voicewired import audio, calibration, hardware, macos_runtime, rules_page, update
 from voicewired.compiler import Dictation
 from voicewired.ctc_frontend import RATE, CTCFrontend
-from voicewired.grammar_source import PIECES, render
+from voicewired.grammar_source import PIECES, SPELLING, render
 
 
 def pull_then_restart(argv):
@@ -49,12 +50,29 @@ def speed(device):
     print(f"fastest: python main.py {best[min(best)]}")
 
 
+def calibrate(frontend, dictation):
+    """Read lines aloud, and keep how this voice says the words."""
+    print("\nRead each line aloud when you see it, the way you would dictate it. After a second of silence\n"
+          "the next one follows. It takes about 3 minutes. Ctrl-C stops early and keeps what you read.")
+    reading = calibration.Reading(frontend, lambda scores: dictation.phones(scores)[0].int().tolist())
+    macos_runtime.listen_to(reading)
+    if not reading.read:
+        return print("Nothing was read, so nothing changed.")
+    print("\nLearning from it...", flush=True)
+    voice, before, after = calibration.save(reading.read)
+    for word, ways in voice.items():
+        print(f"  {SPELLING.get(word, word):10} {' | '.join(ways)}")
+    print(f"Lines heard exactly right: {before} before, {after} with your {sum(map(len, voice.values()))} own "
+          f"pronunciations.\nThey are used from now on. To go back, delete {calibration.VOICE}")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                 allow_abbrev=False)
     p.add_argument("--wav", help="write the code for this 16-bit WAV file and exit")
     p.add_argument("--rules", action="store_true", help="show everything you can say, and exit")
+    p.add_argument("--calibrate", action="store_true", help="read lines aloud, so that it learns how you say the words")
     p.add_argument("--speed", action="store_true", help="time this computer, and exit")
     p.add_argument("--stream", choices=macos_runtime.STREAMS, default="word",
                    help="how much is typed at a time (Option+Tab switches while it runs)")
@@ -76,6 +94,12 @@ def main(argv=None):
     if args.speed:
         return speed(args.device)
     frontend = CTCFrontend.from_pretrained(dtype=args.dtype, device=args.device)
+    if args.calibrate:
+        frontend.tune()
+        return calibrate(frontend, Dictation(frontend.vocab))
+    own = calibration.load()
+    if own:
+        print(f"using your voice: {own} own pronunciations", file=sys.stderr)
     dictation = Dictation(frontend.vocab)
     if args.wav:
         results = (dictation.feed(frontend.push(audio.read_wav(args.wav)))
