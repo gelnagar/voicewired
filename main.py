@@ -15,6 +15,7 @@ import time
 from collections import Counter
 
 from voicewired import audio, calibration, hardware, macos_runtime, rules_page, update
+from voicewired.closest import Closest
 from voicewired.compiler import Dictation
 from voicewired.ctc_frontend import RATE, CTCFrontend
 from voicewired.grammar_source import PIECES, SPELLING, render
@@ -77,6 +78,8 @@ def main(argv=None):
     p.add_argument("--stream", choices=macos_runtime.STREAMS, default="word",
                    help="how much is typed at a time (Option+Tab switches while it runs)")
     p.add_argument("--update", action="store_true", help="pull the latest code from GitHub first")
+    p.add_argument("--match", choices=("closest", "exact"), default="closest",
+                   help="write the closest word when it is clear which one that is, or only what matches exactly")
     p.add_argument("--dtype", choices=("float32", "float16"), default="float32", help="float16 is for a GPU")
     p.add_argument("--device", help="cpu, mps or cuda (default: the GPU if there is one)")
     args = p.parse_args(argv)
@@ -100,7 +103,7 @@ def main(argv=None):
     own = calibration.load()
     if own:
         print(f"using your voice: {own} own pronunciations", file=sys.stderr)
-    dictation = Dictation(frontend.vocab)
+    dictation = (Closest if args.match == "closest" else Dictation)(frontend.vocab)
     if args.wav:
         results = (dictation.feed(frontend.push(audio.read_wav(args.wav)))
                    + dictation.feed(frontend.flush()) + dictation.flush())

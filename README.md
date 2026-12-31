@@ -4,16 +4,17 @@ Say Python out loud and get exactly that Python, typed at your cursor.
 
 > "for i in range length of set" → `for i in range(len(s)):`
 
-- **Nothing is guessed.** No language model is involved at any point. Fixed rules
-  turn speech sounds into code. A sound that matches no listed pronunciation, or a
-  word that does not fit where you said it, is refused and reported.
+- **No language model** is involved at any point. Each stretch of sound is compared
+  with a fixed list of words, and fixed rules turn the words into code.
+- **It says when it is not sure.** If no word is close, or two are about equally close,
+  it stops there and names them. It does not type its best guess.
 - **Punctuation is added for you:** parentheses, square brackets, periods, quotes,
   colons and indentation.
 - **Runs on your own machine.** The microphone is open only while dictation is on.
 
 ```
-microphone ─► CTC phoneme model ─► compiled state machine ─► keystrokes
-              (frozen, raw scores)  (weights from code)
+microphone ─► CTC phoneme model ─► closest words ─► compiled state machine ─► keystrokes
+              (frozen, raw scores)  (fixed list)     (weights from code)
 ```
 
 ## Set up
@@ -36,6 +37,7 @@ Accessibility (to type).
 | `python main.py --rules` | Everything you can say, as a page in your browser, with a box to try it |
 | `python main.py --stream line` | Type by `character`, `word` (the default) or `line`. Option+Tab switches while it runs. |
 | `python main.py --calibrate` | Read 33 lines aloud once, so that it learns how you say the words (about 3 minutes) |
+| `python main.py --match exact` | Accept only words in which every sound was heard exactly as listed |
 | `python main.py --speed` | Time this computer, and name the fastest settings |
 | `python main.py --update` | Pull the latest code from GitHub first, then start |
 | `python main.py --wav clip.wav` | Write the code for a recording, on any machine |
@@ -79,18 +81,39 @@ state after every step, with no rounding.
 
 ## How well does it hear?
 
-This is the weak point. Measured on synthesized speech, streamed through the
-real phoneme model the way the live app does it, every sentence a dictation of its own:
+Measured on synthesized speech, streamed through the real phoneme model the way the live
+app does it, every sentence a dictation of its own. **A real voice and a real microphone
+have not been tested.** In brackets: wrong without a warning.
 
-| Test | Exactly right |
-|---|---|
-| 20 sentences, 7 voices | 92 of 140 |
-| The best voice, the worst voice | 19 of 20, 8 of 20 |
+| Clips | Exactly right | With `--match exact` |
+|---|---|---|
+| 7 American voices, 40 sentences | 220 of 280 (5) | 193 of 280 (3) |
+| 2 British voices and 4 with a foreign accent, 20 sentences | 60 of 120 (6) | 34 of 120 (2) |
+| Ordinary talk that is not code, 4 voices, 10 sentences | 40 of 40 refused, after two words at most | |
 
-With no language model, nothing repairs a sound that was heard wrong. Nearly
-always the engine refuses the word and says so. In 5 of the 140 the code was wrong
-without an error, mostly because "names sort" sounds the same as "name sort".
-A real voice and a real microphone have not been tested.
+None of these sentences were used to choose the settings. One small fix, for single letters
+at the end of a line, was made after seeing half of them; without it, 218 instead of 220.
+
+What still goes wrong most: "at" against "add", and single letters such as "a" and "e".
+
+### How the closest word is found
+
+The phoneme model scores every sound in every 20 ms. `closest.py` follows the listed
+pronunciations through those scores, and keeps the six best readings. Words that the
+rules do not allow at that place are left out. A word is typed once both of these hold:
+
+- every reading with another word there is at least 4 times less likely, and
+- its own sounds are not too far from what was heard.
+
+Otherwise it writes nothing more until you pause, shows `not sure: "name" or "names"`, and
+leaves the line open. Say that word again and go on from there. Once typed, a word is
+never taken back.
+
+This is a search for the likeliest words, so it can be wrong. It is not a language model:
+any word may follow any other at the same price, and the same sound always gives the same
+code. The three numbers it needs were set on 220 of the clips, not on those in the table.
+
+With `--match exact` every sound must be heard exactly as listed. That refuses far more.
 
 ### Calibration
 
@@ -103,7 +126,7 @@ network is then compiled from the longer list, so it stays exact.
 Your voice is stored in `~/.voicewired/voice.json` as lists of sounds, not as a recording.
 Calibrating again adds to it. Delete the file to go back.
 
-The gain is small. On 20 other sentences per voice, none of which were used to build it:
+The gain is small. With `--match exact`, on 20 other sentences per voice:
 
 | Synthesized voices | Without | Calibrated |
 |---|---|---|
@@ -111,7 +134,8 @@ The gain is small. On 20 other sentences per voice, none of which were used to b
 | 2 British, 4 with a foreign accent | 29 of 120 | 34 of 120 |
 
 Most sounds that go wrong do so by chance ("tex" for "text", a stray "t" between words),
-not in the same way each time, and a list of pronunciations cannot catch those.
+not in the same way each time, and a list of pronunciations cannot catch those. The closest
+words do. On top of them, calibration gave 63 instead of 60 of the 120 clips with an accent.
 
 ## How fast is it?
 
@@ -125,6 +149,7 @@ What decides the delay, and what was tried (synthesized speech):
 | Lookahead: sound needed after a word | 0.24 s, or 0.48 s until it has heard 2 s of you | With no earlier speech of the same voice in view, one voice fell from 12 to 9 of 20 with the short one |
 | Time between reads | 0.12, 0.24, 0.48 or 0.96 s | Shorter costs no accuracy, only computing. At the start it picks the shortest that keeps the model busy at most half of the time. |
 | Silence | The model does not run | Pauses cost nothing, and the end of a line is noticed 0.5 s sooner |
+| Closest words | Searched as the sound comes in | About 0.06 s for a second of speech. Words come 0.08 s sooner than with `--match exact`. |
 | Rules network | Runs in NumPy, without the weights that are 0 | 0.12 s instead of 0.32 s for a second of speech |
 
 The phoneme model runs on the GPU if there is one. On a Mac that is unmeasured. A
@@ -164,8 +189,9 @@ The finished text is the same in all three. Tested on 2,800 made-up programs and
 - Between statements, pause for a second or say "new line". Otherwise two names
   join up: "x equals y count" is `x = y.count`.
 - "done" can reach back 60 characters, and 7 things can be open at once.
-- A refused word leaves a gap: the words around it are still typed if they fit.
-  Look at the status line, which shows what was refused.
+- After "not sure" the line stays open, however long you wait. Say "new line" to leave it.
+  With `--match exact` a refused word leaves a gap instead, and the words around it are
+  still typed if they fit.
 - Live use on a Mac (microphone, hotkeys, typing, GPU speed, float16) is written
   but has never been run on one.
 
@@ -175,6 +201,7 @@ The finished text is the same in all three. Tested on 2,800 made-up programs and
 |---|---|
 | `voicewired/ctc_frontend.py` | Streams 60 ms chunks through wav2vec2 and returns its raw scores, 50 frames a second |
 | `voicewired/grammar_source.py` | The rules, as plain Python branches: sounds → words → code. This is the specification. |
+| `voicewired/closest.py` | Finds the listed words closest to the sound, or says that it is not sure |
 | `voicewired/compiler.py` | Reads the code of `grammar_source.py` and turns it into linear layers with ReLU, after [handwired](https://chenglou.me/handwired/). No training. |
 | `voicewired/calibration.py` | Lines up what you read aloud with what it heard, and keeps your own pronunciations |
 | `voicewired/macos_runtime.py` | Microphone, hotkeys, typing by character, word or line, status line |

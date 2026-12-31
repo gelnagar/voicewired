@@ -165,7 +165,14 @@ class Network:
         parts = [(v, self.both(self.one_of(x, i), self.one_of(y, j)))
                  for i, row in enumerate(table) if x.lo <= i <= x.hi
                  for j, v in enumerate(row) if v and y.lo <= j <= y.hi]
-        return self.unit(total(parts, 0, max(map(max, table))))
+        # Only one part is ever on, but the check is for the case that all are: split a table that is too large.
+        most, sums, size = max(map(max, table)), [[]], 0
+        for v, bit in parts:
+            size += v
+            if size >= EXACT:
+                sums, size = sums + [[]], v
+            sums[-1].append((v, bit))
+        return self.unit(total([(1, self.unit(total(s, 0, most))) for s in sums] if len(sums) > 1 else parts, 0, most))
 
 
 class Compiler:

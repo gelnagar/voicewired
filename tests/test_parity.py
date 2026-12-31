@@ -161,3 +161,16 @@ def test_the_compiler_refuses_what_it_cannot_compile_exactly(tmp_path, monkeypat
     with pytest.raises(AssertionError):
         big = compiler.total([(2 ** 23, c.net.input(0)), (-1, compiler.const(1))])
         c.net.relu(big)
+
+
+def test_a_table_too_large_for_one_exact_sum_is_split():
+    """As the word finder becomes when somebody's voice adds many pronunciations."""
+    size = 60
+    table = [[4 * (size * i + j) + 1 for j in range(size)] for i in range(size)]
+    assert sum(map(sum, table)) > compiler.EXACT
+    small = compiler.Network([size - 1, size - 1])
+    found = small.lookup2(table, small.input(0), small.input(1))
+    x = torch.cartesian_prod(torch.arange(size), torch.arange(size)).float().T
+    for weight, bias in compiler.to_layers(small, [found]):
+        x = compiler.Layer(weight, bias)(x)
+    assert torch.equal(x[0], torch.tensor(table).flatten().float())
